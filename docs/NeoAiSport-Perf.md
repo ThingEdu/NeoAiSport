@@ -71,43 +71,51 @@ Chi phí nằm ở **detector chạy lại mỗi khung khi chưa bám được g
 
 **4. Camera chỉ cho 20,8 fps**, tới tay game còn 13,4 fps (do tranh CPU).
 
-## 4. Đánh giá YOLO26-pose — đo thật, không ước lượng
+## 4. Chọn bộ nhận diện — toàn bộ số đo trên NEO One
 
-Export `yolo26n-pose` sang ONNX (opset 13, simplify), chạy **ONNX Runtime 1.29, 4 luồng,
-trên chính NEO One**:
+ONNX Runtime 1.29, 4 luồng, trên chính máy. Lượng tử hoá **tĩnh (QDQ, per-channel)**.
 
-| Model | GFLOPs | ms | fps |
-|---|---:|---:|---:|
-| yolo26n-pose 640 fp32 | 7,6 | **2006** | 0,50 |
-| yolo26n-pose 320 fp32 | 1,9 | 515 | 1,94 |
-| yolo26n-pose 320 int8 | 1,9 | 457 | 2,19 |
-| yolo26n-pose 192 fp32 | 0,7 | 205 | 4,88 |
-| yolo26n-pose 192 int8 | 0,7 | 182 | 5,50 |
-| *MediaPipe HandLandmarker (đang dùng)* | | *312* | *3,2* |
-| *MediaPipe PoseLandmarker lite* | | *326* | *3,1* |
+| Bộ nhận diện | Việc | ms | fps | Giấy phép |
+|---|---|---:|---:|---|
+| OpenCV khác-khung 320×240 | 1 điểm 2D | **0,6–4,1** | 240+ | BSD |
+| `cv2.aruco` detectMarkers 640×480 | thẻ có mã | 13,5 | 74 | BSD |
+| OpenCV Haar face 320×240 | vị trí đầu | 18,3 | 55 | BSD |
+| OpenCV MOG2 320×240 | thân người | 26,4 | 38 | BSD |
+| YOLO26n pose 192 int8 | 17 khớp | 64,8 | 15,4 | **AGPL-3.0** |
+| **NanoDet-Plus-m 320 int8** | detect 80 lớp | **100,6** | 9,9 | **Apache-2.0** |
+| YOLO26n detect 320 int8 | detect 80 lớp | 126,0 | 7,9 | **AGPL-3.0** |
+| YOLO26n pose 320 int8 | 17 khớp | 149,3 | 6,7 | **AGPL-3.0** |
+| YOLO26n pose 320 fp32 | 17 khớp | 340,7 | 2,9 | AGPL-3.0 |
+| MediaPipe HandLandmarker | 21 điểm bàn tay | 312 | 3,2 | Apache-2.0 |
+| MediaPipe PoseLandmarker lite | 33 khớp | 326 | 3,1 | Apache-2.0 |
 
-**Kết luận: chuyển sang YOLO26 sẽ CHẬM ĐI.**
+### ⚠️ Đính chính bản đầu của tài liệu này
 
-- ở 640 (mức chất lượng Ultralytics công bố): **chậm hơn 6,4×**
-- ở 320: **chậm hơn 1,6×**
-- chỉ ở 192² mới nhanh hơn (182 vs 312 ms), nhưng 5,5 fps vẫn không chơi được và pose ở
-  192 px thì rất yếu
+Bản đầu ghi "YOLO26 chậm hơn MediaPipe 1,6–6,4×". **Sai** — vì dùng *dynamic quantization*,
+vốn không tăng tốc mạng tích chập (đo được: 316 ms, chỉ nhanh hơn fp32 7%). Làm đúng bằng
+*static QDQ* thì YOLO26n-pose 320 int8 = **138 ms, tức NHANH HƠN MediaPipe 2,3×**.
+Con số fp32 320 = 515 ms ghi lần đầu cũng là nhiễu; đo lại nhiều lần đều 338–341 ms.
 
-**Lý do kiến trúc.** YOLO26 là **detector một pha quét toàn khung mỗi frame**; MediaPipe là
-**pipeline hai pha có bám** (detector 192², landmark 224² chỉ trên ROI). Trên CPU ~5 GFLOPS
-không có int8-dotprod, kiến trúc hai pha thắng tuyệt đối. Con số marketing "YOLO26 nhanh hơn
-YOLO11 43% trên CPU" đo trên **Intel Xeon @ 2.0 GHz** — không suy ra được cho Cortex-A53.
+### ⚠️ Bẫy: lượng tử hoá YOLO26 làm nó chết im lặng
 
-**Ba lý do phụ ngoài tốc độ:**
+Lượng tử hoá tĩnh **toàn đồ thị** khiến YOLO26 trả về conf tối đa **0.000** — không phát hiện
+gì, nhưng vẫn chạy đủ tốc độ. Nguyên nhân: đầu giải mã end-to-end NMS-free
+(`TopK` / `GatherElements` / `Mod`) không chịu được int8. Phải `nodes_to_exclude` ~10% node
+cuối; khi đó conf 0.886/0.858 ≈ fp32 0.814/0.855.
 
-1. **Giấy phép.** Ultralytics YOLO26 là **AGPL-3.0 / Enterprise**. NeoAiSport là repo
-   **public MIT** → xung đột thật: hoặc AGPL hoá cả app, hoặc mua giấy phép Enterprise.
-2. **Không có model bàn tay.** YOLO-pose là COCO-17 → chỉ có **cổ tay**, không có đầu ngón.
-   Bắt Dế và Đỡ Bóng đang dùng landmark 8 (đầu ngón trỏ).
-3. **Nặng.** `ultralytics` + `torch` trên ARM ≈ 1 GB. Đường ONNX-only nhẹ hơn nhưng vẫn là
-   một ngăn xếp nữa phải nuôi.
+**NanoDet không có vấn đề này** — đầu ra chỉ là tensor thô `(1, 2125, 112)`, lượng tử hoá
+toàn đồ thị chạy ngay (lệch điểm trung bình 0,004–0,006).
 
-> **Quyết: giữ MediaPipe, không chuyển sang YOLO.**
+### Vì sao KHÔNG chọn YOLO26
+
+Không phải vì tốc độ — mà vì **giấy phép**. Trang license của Ultralytics nói rõ AGPL-3.0 phủ
+cả mã huấn luyện **lẫn model sinh ra từ nó**; xuất ONNX không phải lối thoát; dùng thương mại
+hoặc độc quyền phải mua Enterprise. NeoAiSport là repo **public MIT** → xung đột trực tiếp, và
+máy NEO One bán ra là phân phối thương mại. Thêm nữa YOLO-pose là COCO-17, **chỉ có cổ tay,
+không có đầu ngón** — Bắt Dế và Đỡ Bóng đang dùng landmark 8.
+
+Ở việc detect thì **NanoDet vừa nhanh hơn (100,6 vs 126,0 ms) vừa là Apache-2.0** — nên lý do
+kỹ thuật để chấp nhận AGPL không còn.
 
 ## 5. Hướng đã chọn — bộ nhận diện đúng tầm bài toán
 
@@ -121,8 +129,12 @@ mạng 21 điểm / 33 khớp cho việc đó là trả giá gấp trăm lần c
 
 - `MotionDetector` — khác khung ảnh ở 320×240, ngưỡng + giãn nở, lấy 2 vùng chuyển động lớn
   nhất làm 2 bàn tay. Hợp tự nhiên với game "vẫy tay": thứ đang chuyển động **chính là** thứ
-  cần bám.
-- `FaceDetector` — Haar frontal face ở 320×240 (160×120 còn 8,9 ms nếu cần nhẹ hơn nữa).
+  cần bám. ⚠️ Nhưng **mất dấu vật đứng yên sau ~0,1 s** — xem §6b, Đỡ Bóng cần MOG2.
+- `FaceDetector` — Haar frontal face ở 320×240. ⚠️ **Lựa chọn này SAI và phải thay**: Haar
+  chết từ ±5–10° nghiêng, mà nghiêng là toàn bộ cơ chế của Hứng Mưa. Xem §6b.
+
+> Bảng trên chỉ so **tốc độ**, và đó chính là thiếu sót của loạt đo đầu. §6b bổ sung phần
+> **độ bền** và đảo lại một nửa kết luận ở đây.
 
 **MediaPipe vẫn được giữ nguyên** làm backend "chính xác cao" cho Mac/PC. Lớp
 `input/vision.py` đã trừu tượng hoá sẵn nên hai backend dùng chung một giao diện.
@@ -152,6 +164,81 @@ so với alpha-blend 540.000 điểm ảnh bằng phần mềm trong SDL.
 **Vẽ 19,8 → 27,1 fps (1,37×)** và **tần suất điều khiển tăng ~5×**, không thêm phụ thuộc nào.
 27,1/30 = 90% nhịp mục tiêu.
 
+## 6b. ⚠️ Độ bền, không chỉ tốc độ — hai lỗi tìm ra khi kiểm lại
+
+Loạt đo ban đầu chỉ đo **tốc độ**. Kiểm lại độ bền thì lộ ra hai vấn đề thật trong chính
+các thay đổi ở §6.
+
+### Haar face sụp khi người chơi nghiêng — mà Hứng Mưa chính là game nghiêng người
+
+Xoay ảnh có mặt rõ (zidane.jpg, 640×480) rồi đếm số phát hiện:
+
+| Nghiêng | Haar face | NanoDet person |
+|---:|---:|---:|
+| 0° | 1 | 4 |
+| ±5° | 1 / **0** | 4 / 2 |
+| ±10° | **0** | 2 / 3 |
+| ±20° | **0** | 2 |
+| ±40° | **0** | 1 |
+
+Haar frontal-face **chết từ ±5–10°**. Toàn bộ cơ chế của Hứng Mưa là nghiêng người để hứng
+giọt, nên `FaceDetector` gần như không dùng được cho game đó dù nó chỉ tốn 18,3 ms.
+
+### Khác-khung mất dấu vật ĐỨNG YÊN sau ~0,1 giây
+
+Đối tượng xuất hiện ở khung 10 rồi đứng yên, đếm số khung còn bám được trong 208 khung tiếp:
+
+| Cách | Bám được | Mất dấu sau |
+|---|---:|---|
+| khác-khung (đang dùng) | **0 / 208** | ~0,1 s |
+| MOG2 learningRate mặc định | 0 / 208 | ~0,1 s |
+| MOG2 learningRate = 0,001 | 108 / 208 | ~7,3 s |
+| **MOG2 learningRate = 0 (khoá nền)** | **208 / 208** | giữ tới cuối |
+
+Bằng chứng sống: cùng đoạn A/B, phòng có chuyển động cho **14,27 Hz**, phòng đứng yên chỉ còn
+**0,93 Hz**. Bắt Dế không sao (vẫy tay = chuyển động), nhưng **Đỡ Bóng** (giơ tay giữ bóng,
+tay gần như đứng yên) sẽ mất dấu.
+
+### MOG2 khoá nền giải quyết cả hai — với giá 26,4 ms
+
+| Nghiêng | 0° | 10° | 20° | 30° | 40° |
+|---|---|---|---|---|---|
+| MOG2 vùng lớn nhất (px) | 13 210 | 13 220 | 13 308 | 13 432 | 13 566 |
+
+Bám được ở mọi góc, và giữ được vật đứng yên. Đắt hơn khác-khung 43× (26,4 vs 0,61 ms) nhưng
+vẫn **rẻ hơn NanoDet 3,8× và rẻ hơn MediaPipe 12×**.
+
+Đánh đổi: `learningRate=0` cần một thời điểm **học nền**. Chỗ tự nhiên là trạng thái MENU
+(học nền bình thường) rồi khoá khi vào lượt chơi. Hoặc dùng `learningRate=0,001` — giữ được
+~7,3 s, đủ cho Hứng Mưa vì người chơi nghiêng liên tục nên nền luôn được làm mới.
+
+> Lưu ý trung thực: hai thí nghiệm trên dùng **hình tổng hợp**, không phải người thật. Hướng
+> kết luận vững vì cơ chế hỏng mang tính cấu trúc (Haar không bất biến với xoay; khác-khung
+> theo định nghĩa cần chuyển động), nhưng con số chính xác cần nghiệm thu với người thật.
+
+### Hai phát hiện vận hành khác
+
+- **Index camera nhảy**: `/dev/video2` → `/dev/video1` sau khi cắm lại USB. Tự dò trong
+  `_camera_candidates` xử lý đúng, nhưng vẫn dò qua `cedrus` (video0, bộ giải mã phần cứng)
+  trước — nên lọc theo V4L2 capture caps.
+- **OpenCV 5.0 bỏ `cv2.data.haarcascades`** (đã kiểm chứng: cv2 5.0.0 không còn file cascade;
+  4.14 vẫn có). `FaceDetector` sẽ hỏng khi nâng OpenCV — thêm một lý do nữa để bỏ Haar.
+
+## 6c. NeoAiSport có cần NanoDet không?
+
+**Không cần để thay thế.** NanoDet là **detect-only, không có keypoint**, nên:
+
+| Game | Cần gì | Cách đúng | NanoDet giúp được? |
+|---|---|---|---|
+| Bắt Dế | 1 điểm bàn tay đang vẫy | khác-khung 4,1 ms | ✗ COCO không có lớp "bàn tay" |
+| Đỡ Bóng | 1 điểm bàn tay gần đứng yên | **MOG2 khoá nền** 26,4 ms | ✗ như trên |
+| Hứng Mưa | vị trí ngang của người | **MOG2 khoá nền** 26,4 ms | △ bền hơn nhưng đắt gấp 3,8× |
+
+**Chỗ NanoDet thật sự đáng dùng là GAME MỚI**, không phải thay thế: mang vật thật tới camera
+(săn tìm đồ vật, phân loại rác nối với bottle-sorter, đếm đồ). COCO có sẵn bottle, cup, book,
+teddy bear, sports ball, banana, apple, scissors, cell phone… nên **không cần huấn luyện gì**.
+100,6 ms / 9,9 fps là quá đủ cho game vật thể.
+
 ## 7. Cách điều khiển
 
 | Biến môi trường | Ý nghĩa |
@@ -169,12 +256,18 @@ NEOAISPORT_VISION=opencv    make run-batde
 
 ## 8. Việc còn lại
 
-- Nghiệm thu có người chơi thật đứng trước camera (số liệu §6 đo trong phòng không có người,
-  nên nhánh mediapipe rơi vào đúng trường hợp xấu nhất "không bao giờ bám được", còn nhánh
-  opencv có lẫn nhiễu chuyển động).
-- `_camera_candidates` nên lọc theo V4L2 capture caps thay vì thử tuần tự qua `cedrus`.
-- Cân nhắc dựng `MotionDetector` thành bám có trạng thái (Kalman/CSRT) nếu nhiễu nền gây khó.
-- Ánh sáng phòng: đủ sáng thì camera lên 30 fps.
+Theo thứ tự quan trọng:
+
+1. **Bỏ `FaceDetector` (Haar) cho Hứng Mưa** → thay bằng MOG2 khoá nền. Haar chết từ ±5–10°
+   nghiêng, mà nghiêng là toàn bộ cơ chế của game (§6b).
+2. **Thêm MOG2 làm nguồn cho Đỡ Bóng** — khác-khung mất dấu tay đứng yên sau ~0,1 s (§6b).
+   Bắt Dế giữ nguyên khác-khung (vẫy tay = chuyển động, và rẻ hơn 43×).
+3. **Nghiệm thu với người chơi thật** — mọi số liệu độ bền hiện dùng hình tổng hợp, và số
+   liệu A/B đo trong phòng không có người.
+4. `_camera_candidates` lọc theo V4L2 capture caps thay vì dò tuần tự qua `cedrus`.
+5. Ánh sáng phòng: đủ sáng thì camera lên 30 fps.
+6. NanoDet-Plus-m 320 int8 (Apache-2.0, 100,6 ms) — dành cho **game vật thể mới**, không
+   phải để thay các đường nhanh (§6c).
 
 ---
 
