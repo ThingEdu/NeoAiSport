@@ -1,9 +1,23 @@
 from neoaisport.input.vision import (
+    FaceCamera,
+    FaceDetector,
     HandCamera,
+    MotionCamera,
+    MotionDetector,
     MouseHands,
     PoseCamera,
     get_hand_source,
     get_source,
 )
 
-__all__ = ["HandCamera", "PoseCamera", "MouseHands", "get_source", "get_hand_source"]
+__all__ = [
+    "FaceCamera",
+    "FaceDetector",
+    "HandCamera",
+    "MotionCamera",
+    "MotionDetector",
+    "MouseHands",
+    "PoseCamera",
+    "get_hand_source",
+    "get_source",
+]

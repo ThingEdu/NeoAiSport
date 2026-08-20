@@ -15,23 +15,23 @@ from neoaisport.huongmua.game import RainController
 from neoaisport.huongmua.render import RainRenderer
 from neoaisport.input.vision import get_source
 from neoaisport.storage.db import Leaderboard
+from neoaisport.ui.screen import open_window
 from neoaisport.ui.sound import SoundManager
 
 
 def run(source="camera", db_path="neoaisport.db", sound=True):
     pygame.init()
-    screen = pygame.display.set_mode((C.W, C.H))
-    pygame.display.set_caption("Hứng Mưa — NeoAiSport · Dế Foundation")
+    screen = open_window("Hứng Mưa — NeoAiSport · Dế Foundation")
     clock = pygame.time.Clock()
     lb = Leaderboard(db_path)
     ctrl = RainController(leaderboard=lb)
     src = get_source("pose", source)
-    renderer = RainRenderer(screen, source_name=src.name)
+    renderer = RainRenderer(screen, source_name=src.name, predarkened=src.predarkened)
     snd = SoundManager(enabled=sound)
 
     prev_tick, running = None, True
     while running:
-        dt = min(clock.tick(C.FPS) / 1000.0, 0.05)
+        dt = min(clock.tick(C.fps_target()) / 1000.0, 0.05)
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 running = False

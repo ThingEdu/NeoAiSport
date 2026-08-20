@@ -12,6 +12,7 @@ import sys
 import pygame
 
 from neoaisport import config as C
+from neoaisport.ui.screen import open_window
 from neoaisport.ui.sprites import draw_cricket, font, load_logo, scale_to
 from neoaisport.ui.widgets import center_text, draw_text, round_rect
 
@@ -51,8 +52,7 @@ def _bg(w, h):
 class Hub:
     def __init__(self):
         pygame.init()
-        self.screen = pygame.display.set_mode((C.W, C.H))
-        pygame.display.set_caption("NeoAiSport — Dế Foundation")
+        self.screen = open_window("NeoAiSport — Dế Foundation")
         self.clock = pygame.time.Clock()
         self.f_hero = font(64)
         self.f_big = font(32)
@@ -91,13 +91,13 @@ class Hub:
             subprocess.run([sys.executable, "-m", game["module"], *game["args"]])
         except Exception as exc:
             print(f"[hub] không mở được {game['title']}: {exc}")
-        self.screen = pygame.display.set_mode((C.W, C.H))
+        self.screen = open_window("NeoAiSport — Dế Foundation")
         pygame.event.clear()
 
     def run(self):
         running = True
         while running:
-            dt = self.clock.tick(C.FPS) / 1000.0
+            dt = self.clock.tick(C.fps_target()) / 1000.0
             self.t += dt
             for e in pygame.event.get():
                 if e.type == pygame.QUIT:

@@ -47,11 +47,14 @@ Số đo thật (build tham chiếu):
   pygame 51M, model 8M). _Lưu ý_: `mediapipe` **ép `opencv-contrib-python`** → dễ **trùng 2 bản opencv**.
   Cài "lean" (`make install-lean`: `--no-deps` + `opencv-contrib-python-headless`) để **bỏ ~120M** & 1 bản opencv.
 - **RAM**: nạp pygame+cv2+mediapipe+model đo được **~228MB** → **2GB thừa sức, KHÔNG treo vì RAM**.
-- **CPU/fps**: đây là rủi ro chính — ARM yếu chạy mediapipe + giải mã + scale frame 30fps dễ tụt
-  **~8–15fps (lag, hiếm khi treo cứng)**. Giảm tải:
-  - capture **640×480**, dùng `cv2.resize` thay `pygame.smoothscale`;
-  - chạy vision ở **luồng riêng** + **bỏ qua frame** (nhận tay ~15fps, vẽ 60fps);
-  - model **lite** + `num_hands` tối thiểu.
+- **CPU/fps**: rủi ro này đã **thành hiện thực và đã đo kỹ** — xem [`NeoAiSport-Perf.md`](NeoAiSport-Perf.md).
+  Tóm tắt: NEO One là Cortex-A53 ×4 ~5 GFLOPS; MediaPipe tốn **312–650ms/khung**.
+  ⚠️ Hai cách giảm tải ghi ở bản kế hoạch cũ **đã được đo là KHÔNG có tác dụng**:
+  hạ độ phân giải đầu vào (640×480 và 320×240 đều ~310ms — MediaPipe tự resize nội bộ về
+  192²/224²) và giảm `num_hands` (317 vs 312ms). Chi phí nằm ở **detector chạy lại mỗi khung
+  khi chưa bám được gì**. Cách thật sự hiệu quả: **đổi bộ nhận diện** sang backend `opencv`
+  (MotionDetector 4,1ms / FaceDetector 18,3ms), ghim luồng thị giác vào nửa core trên,
+  vẽ 30fps, làm tối nền bằng cv2.
 - **Rủi ro #1 — wheel `mediapipe` cho aarch64 Linux**: PyPI trước nay hay thiếu. **Phải thử
   `pip install mediapipe` ngay trên NEO**. Nếu không cài được → tìm wheel ARM dựng sẵn, hoặc
   **fallback bắt tay bằng OpenCV thuần** (skin/motion blob, bỏ mediapipe).
@@ -73,6 +76,6 @@ Số đo thật (build tham chiếu):
 ## 8. Lộ trình
 1. ✅ Tách repo NeoAiSport, chuyển **Bắt Dế** sang, hub game thị giác.
 2. ✅ **Hứng Mưa** (Pose) + **Đỡ Bóng** (Hand) — 3 game thị giác, hub đủ 3 thẻ, 19 test.
-3. 🔜 Verify `mediapipe` trên NEO ARM + **chế độ ARM** (640×480, luồng riêng, frame-skip) + fallback OpenCV.
+3. ✅ Verify `mediapipe` trên NEO ARM + **chế độ ARM** + **backend OpenCV** (mặc định trên ARM) — [`NeoAiSport-Perf.md`](NeoAiSport-Perf.md). Đã bác bỏ phương án YOLO26-pose bằng số đo thật (chậm hơn 1,6–6,4× + xung đột AGPL với repo MIT).
 4. 🔜 Face/Gesture games + trò chơi dân gian camera.
 5. 🔜 Landing domain + đóng gói NeoPlay (entry riêng).

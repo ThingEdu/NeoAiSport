@@ -1,15 +1,20 @@
 """Nguồn 'điểm cơ thể' cho game thị giác — TỐI ƯU cho NEO ARM + cảm giác chơi.
 
+Hai backend, cùng một giao diện `read() → (bg_surface | None, points)`:
+
+  • **mediapipe** — HandLandmarker / PoseLandmarker. Chính xác (21 điểm bàn tay,
+    33 khớp cơ thể) nhưng **312–650ms/khung trên NEO One** (Cortex-A53).
+  • **opencv** — MotionDetector (4,1ms) / FaceDetector (18,3ms). Chỉ cho *một điểm
+    mỗi người*, đủ cho game chỉ cần biết "tay/đầu đang ở đâu", và nhanh hơn 18–76×.
+
+`auto` chọn opencv trên ARM, mediapipe ở nơi khác; env `NEOAISPORT_VISION` ghi đè.
+Số đo và lý do: `docs/NeoAiSport-Perf.md`.
+
 Tối ưu chung cho cả 3 game:
   • Bắt webcam 640×480 + cv2.resize (nhẹ CPU hơn smoothscale).
-  • Camera + MediaPipe chạy LUỒNG RIÊNG → vòng lặp vẽ 60fps không khựng khi inference chậm.
+  • Camera + nhận diện chạy LUỒNG RIÊNG; luồng nhận diện được **ghim vào nửa core trên**
+    để vòng lặp vẽ không bị đói CPU (đây là nguyên nhân 'giật').
   • Làm mượt điểm (EMA) + giữ vị trí ~0.13s khi mất nhận diện → hết giật.
-
-  HandCamera : HandLandmarker → đầu ngón trỏ (mỗi tay 1 điểm).
-  PoseCamera : PoseLandmarker → mũi/đầu (mỗi người 1 điểm).
-  MouseHands : fallback không camera — con trỏ chuột.
-
-read() → (bg_surface | None, points)  với points = list[(x, y)] trong hệ C.W×C.H.
 """
 from __future__ import annotations
 
@@ -28,7 +33,106 @@ _POSE_MODEL = os.path.join(_ASSETS, "pose_landmarker_lite.task")
 CAP_W, CAP_H = 640, 480     # độ phân giải bắt (nhẹ cho ARM); toạ độ chuẩn hoá nên không lệch
 EMA = 0.5                   # hệ số làm mượt (cao = bám nhanh, thấp = mượt)
 HOLD_FRAMES = 8             # giữ vị trí khi mất nhận diện thoáng qua
+WORK_W, WORK_H = 320, 240   # khung làm việc của backend opencv
 
+
+# ─────────────────────────── tiện ích thuần (test được) ───────────────────────────
+
+def boxes_to_points(boxes, src_w, src_h, max_points):
+    """(x, y, w, h) ở khung làm việc → tâm hộp trong hệ toạ độ game C.W×C.H, hộp lớn trước."""
+    ranked = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)[:max_points]
+    return [((x + w / 2) / src_w * C.W, (y + h / 2) / src_h * C.H) for x, y, w, h in ranked]
+
+
+def darken(rgb, alpha=None, beta=None):
+    """Làm tối nền camera ngay trên mảng ảnh — rẻ hơn blit lớp mờ RGBA toàn màn 7×."""
+    import cv2
+    a = C.BG_DARKEN if alpha is None else alpha
+    b = C.BG_LIFT if beta is None else beta
+    return cv2.convertScaleAbs(rgb, alpha=a, beta=b)
+
+
+def vision_cores(cpu_count=None, override=None):
+    """Tập core dành cho luồng thị giác (nửa trên). None = máy quá ít core, không ghim."""
+    raw = override if override is not None else os.environ.get("NEOAISPORT_VISION_CORES", "")
+    parts = str(raw).replace(",", " ").split()
+    if parts:
+        return {int(x) for x in parts}
+    n = cpu_count or os.cpu_count() or 1
+    return set(range(n // 2, n)) if n >= 4 else None
+
+
+def pin_vision_thread():
+    """Ghim luồng đang chạy vào các core thị giác. Trả về tập core đã ghim, hoặc None."""
+    cores = vision_cores()
+    if not cores or not hasattr(os, "sched_setaffinity"):
+        return None
+    try:
+        os.sched_setaffinity(0, cores)
+        return cores
+    except OSError:
+        return None
+
+
+def resolve_backend(name=None, is_arm=None):
+    """'auto' → 'opencv' trên ARM, 'mediapipe' ở nơi khác."""
+    backend = (name or os.environ.get("NEOAISPORT_VISION") or "auto").lower()
+    if backend != "auto":
+        return backend
+    if is_arm is None:
+        is_arm = C.IS_ARM
+    return "opencv" if is_arm else "mediapipe"
+
+
+# ─────────────────────────── bộ nhận diện opencv ───────────────────────────
+
+class MotionDetector:
+    """Bám các vùng chuyển động lớn nhất = bàn tay đang vẫy. ~4,1ms/khung trên NEO One."""
+
+    def __init__(self, max_points=2, work=(WORK_W, WORK_H), thresh=16, min_area=200):
+        import cv2
+        self.cv2 = cv2
+        self.n, self.work, self.thresh, self.min_area = max_points, work, thresh, min_area
+        self.prev = None
+
+    def __call__(self, rgb):
+        cv2 = self.cv2
+        gray = cv2.cvtColor(cv2.resize(rgb, self.work), cv2.COLOR_RGB2GRAY)
+        gray = cv2.GaussianBlur(gray, (7, 7), 0)
+        prev, self.prev = self.prev, gray
+        if prev is None:
+            return []
+        diff = cv2.absdiff(gray, prev)
+        _, mask = cv2.threshold(diff, self.thresh, 255, cv2.THRESH_BINARY)
+        mask = cv2.dilate(mask, None, iterations=2)
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        boxes = [cv2.boundingRect(c) for c in cnts if cv2.contourArea(c) >= self.min_area]
+        return boxes_to_points(boxes, self.work[0], self.work[1], self.n)
+
+
+class FaceDetector:
+    """Bám khuôn mặt = vị trí đầu. ~18,3ms/khung ở 320×240 trên NEO One."""
+
+    def __init__(self, max_points=2, work=(WORK_W, WORK_H), scale=1.2, neighbours=4):
+        import cv2
+        self.cv2 = cv2
+        path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        self.cascade = cv2.CascadeClassifier(path)
+        if self.cascade.empty():
+            raise RuntimeError(f"Không nạp được cascade khuôn mặt: {path}")
+        self.n, self.work, self.scale, self.neighbours = max_points, work, scale, neighbours
+
+    def __call__(self, rgb):
+        cv2 = self.cv2
+        gray = cv2.cvtColor(cv2.resize(rgb, self.work), cv2.COLOR_RGB2GRAY)
+        gray = cv2.equalizeHist(gray)
+        side = int(self.work[1] * 0.18)
+        boxes = self.cascade.detectMultiScale(gray, self.scale, self.neighbours,
+                                              minSize=(side, side))
+        return boxes_to_points([tuple(b) for b in boxes], self.work[0], self.work[1], self.n)
+
+
+# ─────────────────────────── nguồn điểm ───────────────────────────
 
 def _camera_candidates(cam: int | None) -> list[int]:
     """Danh sách index camera cần thử. cam cố định > env NEOAISPORT_CAM > các /dev/video* CÓ THẬT."""
@@ -48,8 +152,8 @@ def _open_camera(cv2, cam: int | None):
     """Mở webcam, trả (cap, index) hoặc (None, None).
 
     Trên NEO/Linux camera thật có thể KHÔNG ở index 0 (các node /dev/video phụ:
-    metadata, obsensor…). Ta **ép backend V4L2** để mở nhanh + tránh backend obsensor dò
-    chậm (nguyên nhân camera "lên chậm"), và chỉ thử các /dev/video* có thật.
+    `cedrus` = bộ giải mã video phần cứng, metadata…). Ta **ép backend V4L2** để mở nhanh
+    và chỉ thử các /dev/video* có thật; node nào không đọc được khung thì bỏ qua.
     """
     backend = getattr(cv2, "CAP_V4L2", 0)
     for idx in _camera_candidates(cam):
@@ -65,6 +169,7 @@ def _open_camera(cv2, cam: int | None):
 class MouseHands:
     name = "mouse"
     has_camera = False
+    predarkened = False
 
     def read(self):
         mx, my = pygame.mouse.get_pos()
@@ -75,11 +180,11 @@ class MouseHands:
 
 
 class _CameraBase:
-    """Bắt webcam + MediaPipe ở luồng riêng; read() lấy kết quả mới nhất, không chặn."""
+    """Bắt webcam + nhận diện ở luồng riêng; read() lấy kết quả mới nhất, không chặn."""
     name = "camera"
     has_camera = True
 
-    def __init__(self, cam: int | None = None):
+    def __init__(self, cam: int | None = None, darken_bg: float = 0.0):
         import cv2
         self.cv2 = cv2
         self.cap, self.cam_index = _open_camera(cv2, cam)
@@ -96,6 +201,8 @@ class _CameraBase:
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         except Exception:
             pass
+        self._darken = darken_bg
+        self.predarkened = darken_bg > 0      # renderer bỏ lớp mờ RGBA khi nền đã tối sẵn
         self._lock = threading.Lock()
         self._frame_bytes = None
         self._pts_raw: list = []
@@ -118,14 +225,20 @@ class _CameraBase:
         self._cap_thread.start()
         self._det_thread.start()
 
+    # --- backend cài đặt 3 móc này ---
     def _build(self):
+        """Dựng bộ nhận diện TRONG luồng nhận diện (MediaPipe Tasks chỉ an toàn 1 luồng)."""
         raise NotImplementedError
 
-    def _detect(self, landmarker, mp_img, ts):
+    def _detect(self, ctx, rgb, ts):
+        """rgb = mảng RGB 640×480 đã soi gương → list[(x, y)] trong hệ C.W×C.H."""
         raise NotImplementedError
+
+    def _release(self, ctx):
+        pass
 
     def _capture_loop(self):
-        """Chụp + đẩy hình webcam NGAY (không chờ MediaPipe) → nền mượt ~tốc độ camera."""
+        """Chụp + đẩy hình webcam NGAY (không chờ nhận diện) → nền mượt ~tốc độ camera."""
         cv2 = self.cv2
         while not self._stop:
             ok, frame = self.cap.read()
@@ -134,16 +247,18 @@ class _CameraBase:
             frame = cv2.flip(frame, 1)       # soi gương
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             disp = cv2.resize(rgb, (C.W, C.H))
+            if self._darken:
+                disp = darken(disp, self._darken)
             with self._lock:
                 self._frame_bytes = disp.tobytes()
                 self._fid += 1
-                self._latest_rgb = rgb        # giao cho luồng nhận diện (frame mới nhất)
+                self._latest_rgb = rgb        # giao cho luồng nhận diện (frame mới nhất, chưa làm tối)
                 self._latest_rgb_id = self._fid
 
     def _detect_loop(self):
-        """Nhận diện MediaPipe ở luồng riêng trên frame mới nhất; chậm cũng KHÔNG làm khựng hình."""
-        import mediapipe as mp
-        landmarker = self._build()          # tạo trong chính luồng dùng (Tasks an toàn 1 luồng)
+        """Nhận diện ở luồng riêng trên frame mới nhất; chậm cũng KHÔNG làm khựng hình."""
+        pin_vision_thread()
+        ctx = self._build()
         ts = 0
         last_id = -1
         while not self._stop:
@@ -154,15 +269,14 @@ class _CameraBase:
                 time.sleep(0.005)            # chưa có frame mới → nhường CPU
                 continue
             last_id = rid
-            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
             ts += int(1000 / C.FPS)
             try:
-                pts = self._detect(landmarker, mp_img, ts)
+                pts = self._detect(ctx, rgb, ts)
             except Exception:
                 pts = []
             with self._lock:
                 self._pts_raw = pts
-        landmarker.close()
+        self._release(ctx)
 
     def read(self):
         with self._lock:
@@ -203,9 +317,45 @@ class _CameraBase:
             pass
 
 
+class MotionCamera(_CameraBase):
+    """Backend opencv cho game cần vị trí BÀN TAY (Bắt Dế, Đỡ Bóng)."""
+    name = "camera-motion"
+
+    def __init__(self, max_points: int = 2, cam: int | None = None, darken_bg: float = 0.0):
+        det = MotionDetector(max_points=max_points)
+        super().__init__(cam, darken_bg)
+        self._det = det
+        self._start()
+
+    def _build(self):
+        return self._det
+
+    def _detect(self, det, rgb, ts):
+        return det(rgb)
+
+
+class FaceCamera(_CameraBase):
+    """Backend opencv cho game cần vị trí ĐẦU (Hứng Mưa)."""
+    name = "camera-face"
+
+    def __init__(self, max_points: int = 2, cam: int | None = None, darken_bg: float = 0.0):
+        det = FaceDetector(max_points=max_points)
+        super().__init__(cam, darken_bg)
+        self._det = det
+        self._start()
+
+    def _build(self):
+        return self._det
+
+    def _detect(self, det, rgb, ts):
+        return det(rgb)
+
+
 class HandCamera(_CameraBase):
-    def __init__(self, max_hands: int = 2, cam: int | None = None):
-        super().__init__(cam)
+    """Backend mediapipe — 21 điểm bàn tay, lấy đầu ngón trỏ (landmark 8)."""
+
+    def __init__(self, max_hands: int = 2, cam: int | None = None, darken_bg: float = 0.0):
+        super().__init__(cam, darken_bg)
         self._n = max_hands
         if not os.path.exists(_HAND_MODEL):
             raise RuntimeError(f"Thiếu model {_HAND_MODEL}")
@@ -219,15 +369,22 @@ class HandCamera(_CameraBase):
                 base_options=mp_python.BaseOptions(model_asset_path=_HAND_MODEL),
                 running_mode=vision.RunningMode.VIDEO, num_hands=self._n))
 
-    def _detect(self, lm, mp_img, ts):
-        res = lm.detect_for_video(mp_img, ts)
-        return [(h[8].x * C.W, h[8].y * C.H) for h in res.hand_landmarks]      # đầu ngón trỏ
+    def _detect(self, lm, rgb, ts):
+        import mediapipe as mp
+        img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        res = lm.detect_for_video(img, ts)
+        return [(h[8].x * C.W, h[8].y * C.H) for h in res.hand_landmarks]
+
+    def _release(self, lm):
+        lm.close()
 
 
 class PoseCamera(_CameraBase):
-    # landmarks Pose: 0 = mũi (đầu); 27/28 = cổ chân trái/phải
-    def __init__(self, max_bodies: int = 2, cam: int | None = None, landmarks=(0,)):
-        super().__init__(cam)
+    """Backend mediapipe — landmarks Pose: 0 = mũi (đầu); 27/28 = cổ chân trái/phải."""
+
+    def __init__(self, max_bodies: int = 2, cam: int | None = None, landmarks=(0,),
+                 darken_bg: float = 0.0):
+        super().__init__(cam, darken_bg)
         self._n = max_bodies
         self._lms = landmarks
         if not os.path.exists(_POSE_MODEL):
@@ -242,25 +399,49 @@ class PoseCamera(_CameraBase):
                 base_options=mp_python.BaseOptions(model_asset_path=_POSE_MODEL),
                 running_mode=vision.RunningMode.VIDEO, num_poses=self._n))
 
-    def _detect(self, lm, mp_img, ts):
-        res = lm.detect_for_video(mp_img, ts)
+    def _detect(self, lm, rgb, ts):
+        import mediapipe as mp
+        img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        res = lm.detect_for_video(img, ts)
         return [(pose[i].x * C.W, pose[i].y * C.H)
                 for pose in res.pose_landmarks for i in self._lms]
 
+    def _release(self, lm):
+        lm.close()
 
-def get_source(kind: str = "hand", prefer: str = "camera", count: int = 2):
+
+def _open(backend, kind, count, darken_bg):
+    if backend == "opencv":
+        if kind == "hand":
+            return MotionCamera(max_points=count, darken_bg=darken_bg)
+        if kind == "pose":
+            return FaceCamera(max_points=count, darken_bg=darken_bg)
+        raise RuntimeError(f"chưa hỗ trợ kind={kind}")
+    if backend == "mediapipe":
+        if kind == "hand":
+            return HandCamera(max_hands=count, darken_bg=darken_bg)
+        if kind == "foot":
+            # chuỗi 2 chân để VẼ khung + bám bàn chân:
+            # [hôngA, gốiA, cổ chânA, bàn chânA, hôngB, gốiB, cổ chânB, bàn chânB]
+            return PoseCamera(max_bodies=1, landmarks=(23, 25, 27, 31, 24, 26, 28, 32),
+                              darken_bg=darken_bg)
+        return PoseCamera(max_bodies=count, darken_bg=darken_bg)
+    raise RuntimeError(f"backend không rõ: {backend}")
+
+
+def get_source(kind: str = "hand", prefer: str = "camera", count: int = 2, backend=None):
     """kind='hand' (tay) | 'pose' (đầu) | 'foot' (2 cổ chân). Fallback chuột nếu không có camera."""
-    if prefer == "camera":
+    if prefer != "camera":
+        return MouseHands()
+    first = resolve_backend(backend)
+    order = [first] + [b for b in ("opencv", "mediapipe") if b != first]
+    darken_bg = C.BG_DARKEN if C.IS_ARM else 0.0
+    for name in order:
         try:
-            if kind == "hand":
-                return HandCamera(max_hands=count)
-            if kind == "foot":
-                # chuỗi 2 chân để VẼ khung + bám bàn chân:
-                # [hôngA, gốiA, cổ chânA, bàn chânA, hôngB, gốiB, cổ chânB, bàn chânB]
-                return PoseCamera(max_bodies=1, landmarks=(23, 25, 27, 31, 24, 26, 28, 32))
-            return PoseCamera(max_bodies=count)               # pose (mũi/đầu)
+            return _open(name, kind, count, darken_bg)
         except Exception as exc:
-            print(f"[vision] {exc} → fallback chuột")
+            print(f"[vision] {name}/{kind}: {exc}")
+    print("[vision] → fallback chuột")
     return MouseHands()
 
 
