@@ -57,11 +57,13 @@ def test_boxes_are_ranked_by_area_before_trimming():
     assert pts == [(140 / 320 * C.W, 140 / 240 * C.H)]
 
 
-# ---- bám khuôn mặt (thay PoseLandmarker cho Hứng Mưa) ----
+# ---- không có ai trong khung ----
 
-def test_face_detector_reports_nothing_on_a_flat_image():
-    det = vision.FaceDetector(max_points=2)
-    assert det(_blank()) == []
+def test_presence_detector_reports_nothing_when_nobody_is_there():
+    det = vision.PresenceDetector(max_points=2)
+    for _ in range(40):
+        pts = det(_blank(w=320, h=240))
+    assert pts == []
 
 
 # ---- ghim CPU cho luồng thị giác ----
@@ -103,8 +105,87 @@ def test_darkening_lowers_brightness_and_keeps_the_buffer_shape():
 
 # ---- API gói ----
 
-def test_opencv_backends_are_exported_from_the_input_package():
-    from neoaisport.input import FaceCamera, MotionCamera
+def test_opencv_backend_is_exported_from_the_input_package():
+    from neoaisport.input import OpenCvCamera
 
-    assert issubclass(MotionCamera, vision._CameraBase)
-    assert issubclass(FaceCamera, vision._CameraBase)
+    assert issubclass(OpenCvCamera, vision._CameraBase)
+
+
+# ---- giữ dấu khi tay dừng lại (Đỡ Bóng: giơ tay giữ bóng, tay gần như đứng yên) ----
+
+def test_motion_detector_keeps_reporting_a_hand_that_stopped_moving():
+    det = vision.MotionDetector(max_points=2)
+    det(_blank())
+    moved = _with_square(160, 120)
+    det(moved)
+    for _ in range(6):                       # khung y hệt = không còn chuyển động
+        pts = det(moved)
+    assert len(pts) == 1
+    assert pts[0][0] == pytest.approx(C.W * 0.25, abs=C.W * 0.10)
+
+
+def test_motion_detector_forgets_the_hand_once_the_trail_goes_cold():
+    det = vision.MotionDetector(max_points=2)
+    det(_blank())
+    moved = _with_square(160, 120)
+    det(moved)
+    for _ in range(120):
+        pts = det(moved)
+    assert pts == []
+
+
+# ---- nhận diện SỰ HIỆN DIỆN cho Hứng Mưa (thay Haar, vốn chết khi nghiêng người) ----
+
+def _person(cx=160, tilt=0):
+    """Người tổng hợp trên nền xám: thân ellipse + đầu."""
+    img = np.full((240, 320, 3), 120, dtype=np.uint8)
+    body = np.zeros((240, 320), np.uint8)
+    import cv2
+    cv2.ellipse(body, (cx, 150), (46, 80), tilt, 0, 360, 200, -1)
+    cv2.circle(body, (cx + int(60 * np.sin(np.radians(tilt))), 60), 26, 210, -1)
+    img[body > 0] = 200
+    return img
+
+
+def _learned(det, frames=40):
+    for _ in range(frames):
+        det(np.full((240, 320, 3), 120, dtype=np.uint8))
+    return det
+
+
+def test_presence_detector_finds_a_subject_that_is_standing_still():
+    det = _learned(vision.PresenceDetector(max_points=1))
+    person = _person()
+    for _ in range(60):                      # đứng yên suốt 60 khung
+        pts = det(person)
+    assert len(pts) == 1
+
+
+def test_presence_detector_reports_the_head_not_the_centre_of_mass():
+    det = _learned(vision.PresenceDetector(max_points=1))
+    person = _person()
+    det(person)
+    (x, y), = det(person)
+    assert x == pytest.approx(C.W / 2, abs=C.W * 0.12)
+    assert y < C.H * 0.40                    # đầu ở phần trên, không phải trọng tâm thân
+
+
+def test_presence_detector_still_finds_a_leaning_subject():
+    det = _learned(vision.PresenceDetector(max_points=1))
+    for tilt in (10, 25, 40):
+        assert len(det(_person(tilt=tilt))) == 1, f"mất dấu ở {tilt}°"
+
+
+# ---- ánh xạ kind → bộ nhận diện opencv ----
+
+def test_hand_games_use_motion_detection():
+    assert isinstance(vision.opencv_detector_for("hand", 2), vision.MotionDetector)
+
+
+def test_head_games_use_presence_detection():
+    assert isinstance(vision.opencv_detector_for("pose", 2), vision.PresenceDetector)
+
+
+def test_unknown_kind_is_rejected():
+    with pytest.raises(ValueError):
+        vision.opencv_detector_for("foot", 2)

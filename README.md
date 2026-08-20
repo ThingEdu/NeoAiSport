@@ -66,10 +66,10 @@ Python 3.11+ · pygame-ce · **MediaPipe Tasks** (Hand/Pose) · **OpenCV** · SQ
 | Backend | Dùng gì | Chi phí trên NEO One | Khi nào |
 |---|---|---:|---|
 | `mediapipe` | HandLandmarker · PoseLandmarker | 312–650 ms/khung | Mac/PC — chính xác nhất |
-| `opencv` | MotionDetector · FaceDetector | **4,1 / 18,3 ms** | **mặc định trên ARM** |
+| `opencv` | MotionDetector · PresenceDetector | **6,8 / 18,5 ms** | **mặc định trên ARM** |
 
 Game chỉ cần *một điểm 2D mỗi người* (tay ở đâu, đầu ở đâu), nên trên máy yếu backend `opencv`
-nhanh hơn **18–76×** mà chơi mượt hơn hẳn. Chọn bằng `NEOAISPORT_VISION=auto|mediapipe|opencv`.
+nhanh hơn **17–46×** mà chơi mượt hơn hẳn. Chọn bằng `NEOAISPORT_VISION=auto|mediapipe|opencv`.
 
 > ⚠️ **Hiệu năng trên NEO One** — số đo thật, ngân sách từng khung hình, và lý do
 > **không chuyển sang YOLO26-pose** (đo được: chậm hơn 1,6–6,4× + xung đột giấy phép AGPL với

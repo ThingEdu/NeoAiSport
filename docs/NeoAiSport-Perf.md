@@ -124,17 +124,17 @@ mạng 21 điểm / 33 khớp cho việc đó là trả giá gấp trăm lần c
 
 | Nhu cầu | Trước | Sau | Nhanh hơn |
 |---|---:|---:|---:|
-| Vị trí bàn tay (Bắt Dế, Đỡ Bóng) | HandLandmarker 312 ms | `MotionDetector` **4,1 ms** | **76×** |
-| Vị trí đầu (Hứng Mưa) | PoseLandmarker 326–650 ms | `FaceDetector` **18,3 ms** | **18–35×** |
+| Vị trí bàn tay (Bắt Dế, Đỡ Bóng) | HandLandmarker 312 ms | `MotionDetector` **6,8 ms** | **46×** |
+| Vị trí đầu (Hứng Mưa) | PoseLandmarker 326–650 ms | `PresenceDetector` **18,5 ms** | **17–35×** |
+
+_(chi phí đo trên camera thật của NEO One; số 4,1 / 26,4 ms trước đó đo trên khung tổng hợp)_
 
 - `MotionDetector` — khác khung ảnh ở 320×240, ngưỡng + giãn nở, lấy 2 vùng chuyển động lớn
   nhất làm 2 bàn tay. Hợp tự nhiên với game "vẫy tay": thứ đang chuyển động **chính là** thứ
-  cần bám. ⚠️ Nhưng **mất dấu vật đứng yên sau ~0,1 s** — xem §6b, Đỡ Bóng cần MOG2.
-- `FaceDetector` — Haar frontal face ở 320×240. ⚠️ **Lựa chọn này SAI và phải thay**: Haar
-  chết từ ±5–10° nghiêng, mà nghiêng là toàn bộ cơ chế của Hứng Mưa. Xem §6b.
-
-> Bảng trên chỉ so **tốc độ**, và đó chính là thiếu sót của loạt đo đầu. §6b bổ sung phần
-> **độ bền** và đảo lại một nửa kết luận ở đây.
+  cần bám. Kèm **vết nhiệt nguội dần** để không mất dấu tay dừng lại (§6b).
+- `PresenceDetector` — trừ nền MOG2 ở 320×240, lấy **giữa-trên** của vùng lớn nhất làm điểm
+  đầu (khớp với landmark mũi mà `PoseCamera` vẫn trả về). Bám được người **đứng yên** và
+  người **nghiêng tới 40°** — hai chỗ Haar frontal-face hỏng hẳn (§6b).
 
 **MediaPipe vẫn được giữ nguyên** làm backend "chính xác cao" cho Mac/PC. Lớp
 `input/vision.py` đã trừu tượng hoá sẵn nên hai backend dùng chung một giao diện.
@@ -143,7 +143,7 @@ mạng 21 điểm / 33 khớp cho việc đó là trả giá gấp trăm lần c
 
 | # | Thay đổi | Nơi | Lãi đo được |
 |---|---|---|---|
-| 1 | Backend `opencv`: `MotionDetector` + `FaceDetector` | `input/vision.py` | 18–76× khâu nhận diện |
+| 1 | Backend `opencv`: `MotionDetector` + `PresenceDetector` | `input/vision.py` | 17–46× khâu nhận diện |
 | 2 | Chọn backend tự động (`auto` → opencv trên ARM) | `vision.resolve_backend` | — |
 | 3 | Ghim luồng thị giác vào nửa core trên | `vision.pin_vision_thread` | luồng vẽ hết đói CPU |
 | 4 | Nhịp vẽ 30 fps trên ARM | `config.fps_target` | giảm nửa tải vẽ |
@@ -216,6 +216,21 @@ vẫn **rẻ hơn NanoDet 3,8× và rẻ hơn MediaPipe 12×**.
 > kết luận vững vì cơ chế hỏng mang tính cấu trúc (Haar không bất biến với xoay; khác-khung
 > theo định nghĩa cần chuyển động), nhưng con số chính xác cần nghiệm thu với người thật.
 
+### ✅ Đã sửa
+
+- `FaceDetector` (Haar) **đã bị bỏ hẳn**, thay bằng `PresenceDetector` (MOG2) cho `kind="pose"`.
+  Điểm trả về là **giữa-trên** của vùng người, khớp với landmark mũi mà `PoseCamera` vẫn dùng,
+  nên `huongmua` không phải sửa gì.
+- `MotionDetector` **giữ thêm vết nhiệt nguội dần**: chuyển động nạp tức thì, và chỉ dùng tới
+  vết nhiệt khi khung hiện tại đứng im — nên không trễ lúc tay đang di chuyển, mà tay dừng lại
+  vẫn giữ được ~1,2 s (ở ~15 fps).
+- **Cố tình KHÔNG khoá nền hẳn** (`learningRate=0`). Khoá nền giữ người đứng yên vô hạn, nhưng
+  nếu học nền lúc người chơi đã đứng trong khung thì họ bị nuốt vào nền và **biến mất hẳn** —
+  hỏng nặng hơn. `learningRate=0,001` giữ ~7,3 s rồi nhoà dần, và hồi lại ngay khi người chơi
+  cử động: xuống cấp êm thay vì hỏng đứt.
+- Đo lại trên camera thật NEO One: `camera-motion` **6,8 ms**, `camera-presence` **18,5 ms**,
+  và cả hai **không báo bừa** khi phòng trống (0% và 5% thời gian có điểm).
+
 ### Hai phát hiện vận hành khác
 
 - **Index camera nhảy**: `/dev/video2` → `/dev/video1` sau khi cắm lại USB. Tự dò trong
@@ -258,11 +273,9 @@ NEOAISPORT_VISION=opencv    make run-batde
 
 Theo thứ tự quan trọng:
 
-1. **Bỏ `FaceDetector` (Haar) cho Hứng Mưa** → thay bằng MOG2 khoá nền. Haar chết từ ±5–10°
-   nghiêng, mà nghiêng là toàn bộ cơ chế của game (§6b).
-2. **Thêm MOG2 làm nguồn cho Đỡ Bóng** — khác-khung mất dấu tay đứng yên sau ~0,1 s (§6b).
-   Bắt Dế giữ nguyên khác-khung (vẫy tay = chuyển động, và rẻ hơn 43×).
-3. **Nghiệm thu với người chơi thật** — mọi số liệu độ bền hiện dùng hình tổng hợp, và số
+1. ✅ ~~Bỏ `FaceDetector` (Haar) cho Hứng Mưa~~ → đã thay bằng `PresenceDetector` (MOG2).
+2. ✅ ~~Chống mất dấu tay đứng yên ở Đỡ Bóng~~ → đã thêm vết nhiệt cho `MotionDetector`.
+3. **Nghiệm thu với người chơi thật** ← việc quan trọng nhất còn lại — mọi số liệu độ bền hiện dùng hình tổng hợp, và số
    liệu A/B đo trong phòng không có người.
 4. `_camera_candidates` lọc theo V4L2 capture caps thay vì dò tuần tự qua `cedrus`.
 5. Ánh sáng phòng: đủ sáng thì camera lên 30 fps.

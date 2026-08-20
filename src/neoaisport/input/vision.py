@@ -4,8 +4,9 @@ Hai backend, cùng một giao diện `read() → (bg_surface | None, points)`:
 
   • **mediapipe** — HandLandmarker / PoseLandmarker. Chính xác (21 điểm bàn tay,
     33 khớp cơ thể) nhưng **312–650ms/khung trên NEO One** (Cortex-A53).
-  • **opencv** — MotionDetector (4,1ms) / FaceDetector (18,3ms). Chỉ cho *một điểm
-    mỗi người*, đủ cho game chỉ cần biết "tay/đầu đang ở đâu", và nhanh hơn 18–76×.
+  • **opencv** — MotionDetector (4,1ms, bàn tay) / PresenceDetector (26,4ms, cả người).
+    Chỉ cho *một điểm mỗi người*, đủ cho game chỉ cần biết "tay/đầu đang ở đâu",
+    và nhanh hơn 12–76×.
 
 `auto` chọn opencv trên ARM, mediapipe ở nơi khác; env `NEOAISPORT_VISION` ghi đè.
 Số đo và lý do: `docs/NeoAiSport-Perf.md`.
@@ -22,6 +23,7 @@ import os
 import threading
 import time
 
+import numpy as np
 import pygame
 
 from neoaisport import config as C
@@ -87,13 +89,28 @@ def resolve_backend(name=None, is_arm=None):
 # ─────────────────────────── bộ nhận diện opencv ───────────────────────────
 
 class MotionDetector:
-    """Bám các vùng chuyển động lớn nhất = bàn tay đang vẫy. ~4,1ms/khung trên NEO One."""
+    """Bám các vùng chuyển động lớn nhất = bàn tay đang vẫy. ~4,1ms/khung trên NEO One.
 
-    def __init__(self, max_points=2, work=(WORK_W, WORK_H), thresh=16, min_area=200):
+    Khác-khung thuần **mất dấu vật đứng yên sau ~0,1s** (đo: 0/208 khung — xem
+    `docs/NeoAiSport-Perf.md` §6b), làm Đỡ Bóng mất tay khi người chơi giơ tay chờ bóng.
+    Nên ta giữ thêm một **vết nhiệt**: chuyển động nạp vào tức thì rồi nguội dần, và chỉ
+    dùng tới nó khi khung hiện tại không còn chuyển động — nhờ vậy không bị trễ khi tay
+    đang di chuyển, mà tay dừng lại vẫn giữ được ~1,2s (ở ~15fps).
+    """
+
+    def __init__(self, max_points=2, work=(WORK_W, WORK_H), thresh=16, min_area=200,
+                 decay=0.94, warm=0.35):
         import cv2
         self.cv2 = cv2
         self.n, self.work, self.thresh, self.min_area = max_points, work, thresh, min_area
+        self.decay, self.warm = decay, warm
         self.prev = None
+        self.heat = None
+
+    def _boxes(self, mask):
+        cv2 = self.cv2
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        return [cv2.boundingRect(c) for c in cnts if cv2.contourArea(c) >= self.min_area]
 
     def __call__(self, rgb):
         cv2 = self.cv2
@@ -101,35 +118,60 @@ class MotionDetector:
         gray = cv2.GaussianBlur(gray, (7, 7), 0)
         prev, self.prev = self.prev, gray
         if prev is None:
+            self.heat = np.zeros(gray.shape, np.float32)
             return []
         diff = cv2.absdiff(gray, prev)
         _, mask = cv2.threshold(diff, self.thresh, 255, cv2.THRESH_BINARY)
         mask = cv2.dilate(mask, None, iterations=2)
-        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        boxes = [cv2.boundingRect(c) for c in cnts if cv2.contourArea(c) >= self.min_area]
+        self.heat = np.maximum(self.heat * self.decay, mask.astype(np.float32) / 255.0)
+        boxes = self._boxes(mask)
+        if not boxes:                       # tay đứng yên → dùng vết nhiệt còn ấm
+            boxes = self._boxes((self.heat > self.warm).astype(np.uint8) * 255)
         return boxes_to_points(boxes, self.work[0], self.work[1], self.n)
 
 
-class FaceDetector:
-    """Bám khuôn mặt = vị trí đầu. ~18,3ms/khung ở 320×240 trên NEO One."""
+class PresenceDetector:
+    """Bám NGƯỜI đang có mặt (MOG2 trừ nền) — không cần họ chuyển động. ~26,4ms/khung.
 
-    def __init__(self, max_points=2, work=(WORK_W, WORK_H), scale=1.2, neighbours=4):
+    Thay `FaceDetector` (Haar frontal-face). Haar **chết từ ±5–10° nghiêng** trong khi
+    nghiêng người CHÍNH LÀ cơ chế của Hứng Mưa; MOG2 bám tốt tới 40° và giữ được người
+    đứng yên. Xem `docs/NeoAiSport-Perf.md` §6b.
+
+    `learning_rate` nhỏ (0,001) giữ người đứng yên ~7,3s rồi mới nhoà — cố tình KHÔNG
+    khoá nền hẳn (learningRate=0), vì nếu học nền lúc người chơi đã đứng trong khung thì
+    họ sẽ bị nuốt vào nền và biến mất hẳn.
+    """
+
+    def __init__(self, max_points=2, work=(WORK_W, WORK_H), min_area=800,
+                 learning_rate=0.001, head_frac=0.15):
         import cv2
         self.cv2 = cv2
-        path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        self.cascade = cv2.CascadeClassifier(path)
-        if self.cascade.empty():
-            raise RuntimeError(f"Không nạp được cascade khuôn mặt: {path}")
-        self.n, self.work, self.scale, self.neighbours = max_points, work, scale, neighbours
+        self.sub = cv2.createBackgroundSubtractorMOG2(
+            history=200, varThreshold=25, detectShadows=False)
+        self.n, self.work, self.min_area = max_points, work, min_area
+        self.lr, self.head_frac = learning_rate, head_frac
+        self._kernel = np.ones((5, 5), np.uint8)
 
     def __call__(self, rgb):
         cv2 = self.cv2
-        gray = cv2.cvtColor(cv2.resize(rgb, self.work), cv2.COLOR_RGB2GRAY)
-        gray = cv2.equalizeHist(gray)
-        side = int(self.work[1] * 0.18)
-        boxes = self.cascade.detectMultiScale(gray, self.scale, self.neighbours,
-                                              minSize=(side, side))
-        return boxes_to_points([tuple(b) for b in boxes], self.work[0], self.work[1], self.n)
+        mask = self.sub.apply(cv2.resize(rgb, self.work), learningRate=self.lr)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._kernel)
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        boxes = [cv2.boundingRect(c) for c in cnts if cv2.contourArea(c) >= self.min_area]
+        boxes = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)[:self.n]
+        sw, sh = self.work
+        # điểm ĐẦU = giữa-trên của vùng, khớp với landmark mũi mà PoseCamera vẫn trả về
+        return [((x + w / 2) / sw * C.W, (y + h * self.head_frac) / sh * C.H)
+                for x, y, w, h in boxes]
+
+
+def opencv_detector_for(kind, count):
+    """kind → bộ nhận diện opencv tương ứng."""
+    if kind == "hand":
+        return MotionDetector(max_points=count)
+    if kind == "pose":
+        return PresenceDetector(max_points=count)
+    raise ValueError(f"backend opencv chưa hỗ trợ kind={kind!r}")
 
 
 # ─────────────────────────── nguồn điểm ───────────────────────────
@@ -317,31 +359,15 @@ class _CameraBase:
             pass
 
 
-class MotionCamera(_CameraBase):
-    """Backend opencv cho game cần vị trí BÀN TAY (Bắt Dế, Đỡ Bóng)."""
-    name = "camera-motion"
+class OpenCvCamera(_CameraBase):
+    """Backend opencv — 'hand' dùng bám chuyển động, 'pose' dùng trừ nền MOG2."""
 
-    def __init__(self, max_points: int = 2, cam: int | None = None, darken_bg: float = 0.0):
-        det = MotionDetector(max_points=max_points)
+    def __init__(self, kind: str = "hand", max_points: int = 2, cam: int | None = None,
+                 darken_bg: float = 0.0):
+        det = opencv_detector_for(kind, max_points)
         super().__init__(cam, darken_bg)
         self._det = det
-        self._start()
-
-    def _build(self):
-        return self._det
-
-    def _detect(self, det, rgb, ts):
-        return det(rgb)
-
-
-class FaceCamera(_CameraBase):
-    """Backend opencv cho game cần vị trí ĐẦU (Hứng Mưa)."""
-    name = "camera-face"
-
-    def __init__(self, max_points: int = 2, cam: int | None = None, darken_bg: float = 0.0):
-        det = FaceDetector(max_points=max_points)
-        super().__init__(cam, darken_bg)
-        self._det = det
+        self.name = f"camera-{'motion' if kind == 'hand' else 'presence'}"
         self._start()
 
     def _build(self):
@@ -412,11 +438,7 @@ class PoseCamera(_CameraBase):
 
 def _open(backend, kind, count, darken_bg):
     if backend == "opencv":
-        if kind == "hand":
-            return MotionCamera(max_points=count, darken_bg=darken_bg)
-        if kind == "pose":
-            return FaceCamera(max_points=count, darken_bg=darken_bg)
-        raise RuntimeError(f"chưa hỗ trợ kind={kind}")
+        return OpenCvCamera(kind, max_points=count, darken_bg=darken_bg)
     if backend == "mediapipe":
         if kind == "hand":
             return HandCamera(max_hands=count, darken_bg=darken_bg)

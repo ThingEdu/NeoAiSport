@@ -1,23 +1,23 @@
 from neoaisport.input.vision import (
-    FaceCamera,
-    FaceDetector,
     HandCamera,
-    MotionCamera,
     MotionDetector,
     MouseHands,
+    OpenCvCamera,
     PoseCamera,
+    PresenceDetector,
     get_hand_source,
     get_source,
+    opencv_detector_for,
 )
 
 __all__ = [
-    "FaceCamera",
-    "FaceDetector",
     "HandCamera",
-    "MotionCamera",
     "MotionDetector",
     "MouseHands",
+    "OpenCvCamera",
     "PoseCamera",
+    "PresenceDetector",
     "get_hand_source",
     "get_source",
+    "opencv_detector_for",
 ]

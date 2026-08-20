@@ -53,7 +53,7 @@ Số đo thật (build tham chiếu):
   hạ độ phân giải đầu vào (640×480 và 320×240 đều ~310ms — MediaPipe tự resize nội bộ về
   192²/224²) và giảm `num_hands` (317 vs 312ms). Chi phí nằm ở **detector chạy lại mỗi khung
   khi chưa bám được gì**. Cách thật sự hiệu quả: **đổi bộ nhận diện** sang backend `opencv`
-  (MotionDetector 4,1ms / FaceDetector 18,3ms), ghim luồng thị giác vào nửa core trên,
+  (MotionDetector 6,8ms / PresenceDetector 18,5ms), ghim luồng thị giác vào nửa core trên,
   vẽ 30fps, làm tối nền bằng cv2.
 - **Rủi ro #1 — wheel `mediapipe` cho aarch64 Linux**: PyPI trước nay hay thiếu. **Phải thử
   `pip install mediapipe` ngay trên NEO**. Nếu không cài được → tìm wheel ARM dựng sẵn, hoặc
