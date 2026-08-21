@@ -189,3 +189,19 @@ def test_head_games_use_presence_detection():
 def test_unknown_kind_is_rejected():
     with pytest.raises(ValueError):
         vision.opencv_detector_for("foot", 2)
+
+
+def test_presence_detector_stays_quiet_while_the_background_settles():
+    """Khung ĐẦU TIÊN của MOG2 coi cả cảnh là tiền cảnh → báo bừa một 'người'.
+    Đo trên NEO: đúng 1/60 khung, và cơ chế giữ 8 khung kéo dài nó ~0,5s ngay
+    đầu lượt chơi, đủ để rổ Hứng Mưa nhảy sang chỗ sai và bắt nhầm giọt."""
+    det = vision.PresenceDetector(max_points=1)
+    assert det(_person()) == []
+
+
+def test_presence_detector_works_again_after_the_warm_up():
+    det = vision.PresenceDetector(max_points=1)
+    blank = np.full((240, 320, 3), 120, dtype=np.uint8)
+    for _ in range(vision.PRESENCE_WARMUP + 30):
+        det(blank)
+    assert len(det(_person())) == 1

@@ -36,6 +36,7 @@ CAP_W, CAP_H = 640, 480     # độ phân giải bắt (nhẹ cho ARM); toạ đ
 EMA = 0.5                   # hệ số làm mượt (cao = bám nhanh, thấp = mượt)
 HOLD_FRAMES = 8             # giữ vị trí khi mất nhận diện thoáng qua
 WORK_W, WORK_H = 320, 240   # khung làm việc của backend opencv
+PRESENCE_WARMUP = 8         # số khung MOG2 học nền trước khi được phép báo có người
 
 
 # ─────────────────────────── tiện ích thuần (test được) ───────────────────────────
@@ -143,7 +144,7 @@ class PresenceDetector:
     """
 
     def __init__(self, max_points=2, work=(WORK_W, WORK_H), min_area=800,
-                 learning_rate=0.001, head_frac=0.15):
+                 learning_rate=0.001, head_frac=0.15, warmup=PRESENCE_WARMUP):
         import cv2
         self.cv2 = cv2
         self.sub = cv2.createBackgroundSubtractorMOG2(
@@ -151,10 +152,18 @@ class PresenceDetector:
         self.n, self.work, self.min_area = max_points, work, min_area
         self.lr, self.head_frac = learning_rate, head_frac
         self._kernel = np.ones((5, 5), np.uint8)
+        self._warmup = warmup
 
     def __call__(self, rgb):
         cv2 = self.cv2
         mask = self.sub.apply(cv2.resize(rgb, self.work), learningRate=self.lr)
+        if self._warmup > 0:
+            # Khung đầu tiên MOG2 chưa có mô hình nền nên coi CẢ CẢNH là tiền cảnh và
+            # báo một 'người' ma. Đo trên NEO One: đúng 1/60 khung — nhưng cơ chế giữ
+            # 8 khung ở `_smooth` kéo dài nó ~0,5s, đủ để rổ Hứng Mưa nhảy sang chỗ
+            # sai và bắt nhầm giọt ngay đầu lượt.
+            self._warmup -= 1
+            return []
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._kernel)
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         boxes = [cv2.boundingRect(c) for c in cnts if cv2.contourArea(c) >= self.min_area]
