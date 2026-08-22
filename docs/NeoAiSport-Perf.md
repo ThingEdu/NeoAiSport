@@ -89,6 +89,20 @@ ONNX Runtime 1.29, 4 luồng, trên chính máy. Lượng tử hoá **tĩnh (QDQ
 | MediaPipe HandLandmarker | 21 điểm bàn tay | 312 | 3,2 | Apache-2.0 |
 | MediaPipe PoseLandmarker lite | 33 khớp | 326 | 3,1 | Apache-2.0 |
 
+### Đo trên NGƯỜI THẬT (2026-08-22)
+
+Bảng trên đo chi phí. Bảng này đo **có thấy người hay không** — người ngồi sẵn trong khung,
+45 khung liên tiếp trên camera NEO One:
+
+| Bộ nhận diện | Thấy người | Chi phí |
+|---|---:|---:|
+| MOG2 `PresenceDetector` | 37/37 sau warm-up | 24,4 ms |
+| **Haar frontal-face** | **1/45 = 2,2%** | 46,9 ms |
+| **NanoDet-Plus-m 320 int8, lớp `person`** | **45/45 = 100%** | 153,7 ms |
+
+Haar 2,2% xác nhận việc bỏ nó là đúng (§6b). NanoDet là **đường duy nhất đã đo được** cho bám
+người tuyệt đối tin cậy, kể cả khi họ đứng im — với giá gấp 6 lần MOG2.
+
 ### ⚠️ Đính chính bản đầu của tài liệu này
 
 Bản đầu ghi "YOLO26 chậm hơn MediaPipe 1,6–6,4×". **Sai** — vì dùng *dynamic quantization*,
@@ -133,8 +147,8 @@ _(chi phí đo trên camera thật của NEO One; số 4,1 / 26,4 ms trước đ
   nhất làm 2 bàn tay. Hợp tự nhiên với game "vẫy tay": thứ đang chuyển động **chính là** thứ
   cần bám. Kèm **vết nhiệt nguội dần** để không mất dấu tay dừng lại (§6b).
 - `PresenceDetector` — trừ nền MOG2 ở 320×240, lấy **giữa-trên** của vùng lớn nhất làm điểm
-  đầu (khớp với landmark mũi mà `PoseCamera` vẫn trả về). Bám được người **đứng yên** và
-  người **nghiêng tới 40°** — hai chỗ Haar frontal-face hỏng hẳn (§6b).
+  đầu (khớp với landmark mũi mà `PoseCamera` vẫn trả về). Bám được người **nghiêng tới 40°**,
+  chỗ Haar frontal-face hỏng hẳn (§6b). ⚠️ Có hai giới hạn nền tảng phải biết — xem §6d.
 
 **MediaPipe vẫn được giữ nguyên** làm backend "chính xác cao" cho Mac/PC. Lớp
 `input/vision.py` đã trừu tượng hoá sẵn nên hai backend dùng chung một giao diện.
@@ -149,6 +163,11 @@ _(chi phí đo trên camera thật của NEO One; số 4,1 / 26,4 ms trước đ
 | 4 | Nhịp vẽ 30 fps trên ARM | `config.fps_target` | giảm nửa tải vẽ |
 | 5 | Làm tối nền bằng `cv2` thay lớp mờ RGBA toàn màn | `vision.darken` + 3 renderer | **7,2 → ~1 ms** |
 | 6 | Cửa sổ `SCALED\|DOUBLEBUF` trên ARM | `ui/screen.py` | **30,8 → 24,5 ms** |
+
+| 7 | `PresenceDetector` thay Haar cho Hứng Mưa | `input/vision.py` | Haar chết từ ±5–10° nghiêng |
+| 8 | Vết nhiệt cho `MotionDetector` | `input/vision.py` | giữ tay dừng lại ~1,2s |
+| 9 | `PRESENCE_WARMUP=8` | `input/vision.py` | hết bóng ma khung đầu (1/60 → 0/60) |
+| 10 | `learning_rate` 0,001 → **0,0001** | `input/vision.py` | bám 75% → **100%**, hết mất dấu 4,63s |
 
 Điểm 5 hoạt động vì nền camera vốn đã đi qua `cv2`: làm tối ngay trên mảng ảnh rẻ hơn nhiều
 so với alpha-blend 540.000 điểm ảnh bằng phần mềm trong SDL.
@@ -254,6 +273,63 @@ vẫn **rẻ hơn NanoDet 3,8× và rẻ hơn MediaPipe 12×**.
 teddy bear, sports ball, banana, apple, scissors, cell phone… nên **không cần huấn luyện gì**.
 100,6 ms / 9,9 fps là quá đủ cho game vật thể.
 
+**Cập nhật 2026-08-22** — có một chỗ nữa NanoDet là lựa chọn hợp lý, mà bản đầu tài liệu này
+chưa thấy: bám người **không phụ thuộc cử động**. Đo trên người ngồi sẵn: NanoDet `person`
+**100%** so với MOG2 (phụ thuộc biên độ nghiêng, 74–93%) và Haar (2,2%). Hiện Hứng Mưa vẫn
+dùng MOG2 vì rẻ hơn 6 lần và game vốn bắt người chơi nghiêng — nhưng nếu thêm game cần người
+đứng yên thì NanoDet là đường đã đo được.
+
+## 6d. Nghiệm thu với NGƯỜI THẬT — và hai lỗi chỉ lộ ra ở đó
+
+Ba game đều chạy trọn vòng trên NEO One (menu → vào lượt → kết quả), chữ Việt có dấu hiển thị
+chuẩn. Nhưng **ba lỗi nặng nhất của đợt này không test nào bắt được** — chúng chỉ lộ ra khi
+chạy thật với người thật.
+
+### Số đo trên camera thật
+
+| Nguồn | Có điểm bám | Nhịp cập nhật | Nhận diện |
+|---|---:|---:|---:|
+| `camera-motion` (Bắt Dế, Đỡ Bóng) | 75,4% thời gian | 9,80 Hz | 7,1 ms |
+| `camera-presence` (Hứng Mưa) | **94,6%** thời gian | — | 24,0 ms |
+
+### Lỗi 1 — MOG2 báo bừa 'có người' ở khung đầu tiên
+
+Khung đầu MOG2 chưa có mô hình nền nên coi **cả cảnh** là tiền cảnh → một vùng khổng lồ →
+điểm 'đầu' ở giữa-trên. Chỉ 1/60 khung, nhưng cơ chế giữ 8 khung ở `_smooth` kéo dài nó
+~0,5 s — đủ để rổ Hứng Mưa nhảy sai chỗ và bắt nhầm giọt **ngay đầu lượt**.
+Sửa: `PRESENCE_WARMUP = 8`. Đo lại: **1/60 → 0/60**.
+
+### Lỗi 2 — MOG2 nuốt luôn người chơi vào nền
+
+Giả định sai trong đợt sửa trước: thử nghiệm theo ca *"nền trống rồi người bước vào"*.
+**Ca thật ngược lại — người chơi LUÔN đã ở trong khung trước khi lượt bắt đầu.**
+
+Đo trên NEO One, người thật, 22 giây:
+
+| `learning_rate` | Bám được | Số lần mất dấu | Dài nhất |
+|---|---:|---:|---:|
+| 0,001 (cũ) | 75,0% | 5 | **4,63 s** — hỏng game |
+| **0,0001** | **100,0%** | **0** | 0,00 s |
+
+Qua đúng đường game: **65,3% → 94,6%**.
+
+### Giới hạn nền tảng của MOG2 — phải biết trước khi dùng lại
+
+**MOG2 không thể phát hiện đối tượng đã có mặt lúc mô hình nền được khởi tạo.** Người đứng im
+tuyệt đối là **vô hình** — đo ở mọi `learning_rate`, kể cả `0`: đều **0%**. Nó chỉ dùng được
+vì Hứng Mưa **bắt người chơi nghiêng**. Biên độ quyết định tất cả:
+
+| Biên độ nghiêng | Bám được | Mất dấu dài nhất |
+|---|---:|---:|
+| ±20 px | 74,0% | 0,53 s |
+| ±40 px | 87,2% | 0,27 s |
+| ±70 px | **92,8%** | 0,20 s |
+
+Con số tổng hợp ±70 px (92,8%) khớp số đo máy thật (94,6%) — hai đường độc lập cùng kết quả.
+
+> **Hệ quả thiết kế**: game nào cần bám người **không phụ thuộc cử động** thì MOG2 không phải
+> lời giải. Khi đó NanoDet `person` (100%, 153,7 ms) là đường duy nhất đã đo được.
+
 ## 7. Cách điều khiển
 
 | Biến môi trường | Ý nghĩa |
@@ -275,7 +351,9 @@ Theo thứ tự quan trọng:
 
 1. ✅ ~~Bỏ `FaceDetector` (Haar) cho Hứng Mưa~~ → đã thay bằng `PresenceDetector` (MOG2).
 2. ✅ ~~Chống mất dấu tay đứng yên ở Đỡ Bóng~~ → đã thêm vết nhiệt cho `MotionDetector`.
-3. **Nghiệm thu với người chơi thật** ← việc quan trọng nhất còn lại — mọi số liệu độ bền hiện dùng hình tổng hợp, và số
+3. ✅ ~~Nghiệm thu với người chơi thật~~ → đã đo, tìm ra 2 lỗi nữa (§6d), đã sửa.
+4. **Đánh giá CẢM GIÁC CHƠI** ← việc quan trọng nhất còn lại. Đã biết: bám 94,6%, trễ
+   7–24 ms. Chưa biết: chơi có sướng tay không. Cần người cầm máy chơi vài phút. — mọi số liệu độ bền hiện dùng hình tổng hợp, và số
    liệu A/B đo trong phòng không có người.
 4. `_camera_candidates` lọc theo V4L2 capture caps thay vì dò tuần tự qua `cedrus`.
 5. Ánh sáng phòng: đủ sáng thì camera lên 30 fps.
