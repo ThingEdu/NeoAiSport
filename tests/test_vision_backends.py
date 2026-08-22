@@ -288,3 +288,28 @@ def test_motion_detector_ignores_specks_too_small_to_be_a_hand():
     det2 = vision.MotionDetector(max_points=2)
     det2(_blank())
     assert len(det2(_with_square(160, 120, size=140))) == 1   # bàn tay
+
+
+def test_presence_detector_refuses_a_frame_where_everything_changed():
+    """Camera bị xê dịch / đèn bật tắt → CẢ KHUNG thành tiền cảnh → vùng phủ kín →
+    điểm rơi đúng GIỮA khung và rổ Hứng Mưa đứng chết ở đó. Đo thật trên NEO: điểm x
+    đứng nguyên 450,0 (= C.W/2) suốt 445 lần nhận diện. Thà không trả gì còn hơn."""
+    det = vision.PresenceDetector(max_points=1)
+    dark = np.full((240, 320, 3), 40, dtype=np.uint8)
+    for _ in range(vision.PRESENCE_WARMUP + 20):
+        det(dark)
+    bright = np.full((240, 320, 3), 230, dtype=np.uint8)   # cảnh đổi hoàn toàn
+    assert det(bright) == []
+
+
+def test_presence_detector_recovers_after_the_scene_settles():
+    det = vision.PresenceDetector(max_points=1)
+    dark = np.full((240, 320, 3), 40, dtype=np.uint8)
+    for _ in range(vision.PRESENCE_WARMUP + 20):
+        det(dark)
+    bright = np.full((240, 320, 3), 230, dtype=np.uint8)
+    for _ in range(vision.PRESENCE_WARMUP + 20):          # học lại nền mới
+        det(bright)
+    person = _person()
+    person[person[:, :, 0] == 120] = 230                   # nền sáng như cảnh mới
+    assert len(det(person)) == 1

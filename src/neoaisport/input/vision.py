@@ -37,6 +37,7 @@ EMA = 0.25                  # hệ số làm mượt (cao = bám nhanh, thấp =
 HOLD_FRAMES = 16            # giữ vị trí khi mất nhận diện thoáng qua (~1,1s ở 14fps)
 WORK_W, WORK_H = 320, 240   # khung làm việc của backend opencv
 PRESENCE_WARMUP = 8         # số khung MOG2 học nền trước khi được phép báo có người
+MAX_FOREGROUND = 0.50       # tiền cảnh phủ quá ngần này = camera xê dịch/đèn đổi, không phải người
 
 
 # ─────────────────────────── tiện ích thuần (test được) ───────────────────────────
@@ -152,15 +153,21 @@ class PresenceDetector:
     """
 
     def __init__(self, max_points=2, work=(WORK_W, WORK_H), min_area=800,
-                 learning_rate=0.0001, head_frac=0.15, warmup=PRESENCE_WARMUP):
+                 learning_rate=0.0001, head_frac=0.15, warmup=PRESENCE_WARMUP,
+                 max_foreground=MAX_FOREGROUND):
         import cv2
         self.cv2 = cv2
-        self.sub = cv2.createBackgroundSubtractorMOG2(
-            history=200, varThreshold=25, detectShadows=False)
         self.n, self.work, self.min_area = max_points, work, min_area
         self.lr, self.head_frac = learning_rate, head_frac
         self._kernel = np.ones((5, 5), np.uint8)
-        self._warmup = warmup
+        self._warmup_frames = warmup
+        self.max_foreground = max_foreground
+        self._reset()
+
+    def _reset(self):
+        self.sub = self.cv2.createBackgroundSubtractorMOG2(
+            history=200, varThreshold=25, detectShadows=False)
+        self._warmup = self._warmup_frames
 
     def __call__(self, rgb):
         cv2 = self.cv2
@@ -173,6 +180,12 @@ class PresenceDetector:
             self._warmup -= 1
             return []
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._kernel)
+        if float((mask > 0).mean()) > self.max_foreground:
+            # Cả khung là tiền cảnh: camera bị xê dịch, hoặc đèn bật/tắt. Nếu cứ dùng thì
+            # vùng phủ kín khung cho ra điểm ĐÚNG GIỮA và rổ đứng chết ở đó (đo trên NEO:
+            # x đứng nguyên 450,0 suốt 445 lần). Bỏ mô hình nền cũ và học lại từ đầu.
+            self._reset()
+            return []
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         boxes = [cv2.boundingRect(c) for c in cnts if cv2.contourArea(c) >= self.min_area]
         boxes = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)[:self.n]
