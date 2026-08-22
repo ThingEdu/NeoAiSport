@@ -10,7 +10,7 @@ def _blank(w=640, h=480, level=90):
     return np.full((h, w, 3), level, dtype=np.uint8)
 
 
-def _with_square(cx, cy, size=70, **kw):
+def _with_square(cx, cy, size=110, **kw):
     img = _blank(**kw)
     img[cy - size // 2:cy + size // 2, cx - size // 2:cx + size // 2] = 255
     return img
@@ -40,7 +40,7 @@ def test_motion_detector_keeps_only_the_largest_blobs():
     det(_blank())
     img = _blank()
     for cx in (100, 320, 540):
-        img[200:270, cx - 35:cx + 35] = 255
+        img[180:290, cx - 55:cx + 55] = 255
     assert len(det(img)) == 2
 
 
@@ -236,3 +236,55 @@ def test_presence_detector_tracks_a_player_who_was_there_from_the_start():
     coverage = hits / (frames - 20)
     assert coverage > 0.85, f"chỉ bám được {100*coverage:.0f}%"
     assert worst <= vision.HOLD_FRAMES, f"mất dấu {worst} khung, dài hơn mức giữ được"
+
+
+# ---- chống NHẢY (phản hồi khi chơi thật: "tay không bám được, nhảy khá nhiều") ----
+
+class _Src(vision._CameraBase):
+    """Vỏ mỏng để test riêng phép làm mượt, không cần camera."""
+
+    def __init__(self):
+        self._prev = []
+        self._hold = 0
+
+
+def test_a_second_hand_appearing_does_not_teleport_the_first():
+    """Bug thật: gán danh tính bằng cách sắp theo x, nên khi SỐ ĐIỂM đổi thì EMA bị
+    reset và điểm 0 nhảy sang tay kia. Đo trên đoạn ghi thật: 12,1% số lần cập nhật
+    nhảy hơn 100px, lớn nhất 406,7px trên khung 900×600."""
+    s = _Src()
+    s._smooth([(700.0, 400.0)])                    # một tay bên phải
+    out = s._smooth([(100.0, 100.0), (710.0, 410.0)])   # tay thứ hai xuất hiện bên trái
+    assert abs(out[0][0] - 700) < 40, f"điểm 0 nhảy sang {out[0]}"
+
+
+def test_points_keep_their_identity_across_frames():
+    s = _Src()
+    s._smooth([(100.0, 100.0), (800.0, 100.0)])
+    out = s._smooth([(810.0, 100.0), (110.0, 100.0)])   # trả về theo thứ tự khác
+    assert abs(out[0][0] - 100) < 40 and abs(out[1][0] - 800) < 40
+
+
+def test_smoothing_is_gentle_enough_to_damp_jitter():
+    s = _Src()
+    s._smooth([(100.0, 100.0)])
+    out = s._smooth([(200.0, 100.0)])
+    moved = out[0][0] - 100
+    assert moved < 35, f"EMA quá nhanh: nhích {moved:.0f}px cho bước nhảy 100px"
+
+
+def test_hold_bridges_a_dropout_of_about_a_second():
+    s = _Src()
+    s._smooth([(400.0, 300.0)])
+    for _ in range(vision.HOLD_FRAMES):
+        assert s._smooth([]) == [(400.0, 300.0)]
+    assert s._smooth([]) == []
+
+
+def test_motion_detector_ignores_specks_too_small_to_be_a_hand():
+    det = vision.MotionDetector(max_points=2)
+    det(_blank())
+    assert det(_with_square(160, 120, size=40)) == []      # đốm nhiễu
+    det2 = vision.MotionDetector(max_points=2)
+    det2(_blank())
+    assert len(det2(_with_square(160, 120, size=140))) == 1   # bàn tay

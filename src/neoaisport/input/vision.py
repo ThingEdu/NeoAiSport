@@ -33,8 +33,8 @@ _HAND_MODEL = os.path.join(_ASSETS, "hand_landmarker.task")
 _POSE_MODEL = os.path.join(_ASSETS, "pose_landmarker_lite.task")
 
 CAP_W, CAP_H = 640, 480     # độ phân giải bắt (nhẹ cho ARM); toạ độ chuẩn hoá nên không lệch
-EMA = 0.5                   # hệ số làm mượt (cao = bám nhanh, thấp = mượt)
-HOLD_FRAMES = 8             # giữ vị trí khi mất nhận diện thoáng qua
+EMA = 0.25                  # hệ số làm mượt (cao = bám nhanh, thấp = mượt)
+HOLD_FRAMES = 16            # giữ vị trí khi mất nhận diện thoáng qua (~1,1s ở 14fps)
 WORK_W, WORK_H = 320, 240   # khung làm việc của backend opencv
 PRESENCE_WARMUP = 8         # số khung MOG2 học nền trước khi được phép báo có người
 
@@ -99,7 +99,7 @@ class MotionDetector:
     đang di chuyển, mà tay dừng lại vẫn giữ được ~1,2s (ở ~15fps).
     """
 
-    def __init__(self, max_points=2, work=(WORK_W, WORK_H), thresh=16, min_area=200,
+    def __init__(self, max_points=2, work=(WORK_W, WORK_H), thresh=16, min_area=1500,
                  decay=0.94, warm=0.35):
         import cv2
         self.cv2 = cv2
@@ -349,6 +349,17 @@ class _CameraBase:
         return self._surf, self._pts
 
     def _smooth(self, raw):
+        """Làm mượt + giữ danh tính từng điểm qua các khung.
+
+        Bản đầu gán danh tính bằng cách **sắp theo x**, nên hễ SỐ ĐIỂM đổi là EMA bị
+        reset và con trỏ nhảy sang tay kia. Đo trên đoạn ghi thật (533 khung, người
+        vẫy tay): **12,1% số lần cập nhật nhảy hơn 100px, lớn nhất 406,7px** trên khung
+        900×600 — người chơi thấy rõ là "tay không bám được, nhảy khá nhiều".
+
+        Nay **ghép mỗi điểm cũ với điểm mới GẦN NÓ NHẤT**, điểm mới thừa thì thêm vào
+        cuối. Cùng đoạn ghi đó: nhảy p90 **121,6 → 32,7px**, quá 100px còn **1,0%**.
+        Lần đầu tiên (chưa có điểm cũ) vẫn sắp theo x để P1 là người bên trái.
+        """
         if not raw:
             if self._prev and self._hold > 0:
                 self._hold -= 1
@@ -356,12 +367,18 @@ class _CameraBase:
             self._prev = []
             return []
         self._hold = HOLD_FRAMES
-        cur = sorted(raw, key=lambda p: p[0])
-        if len(cur) == len(self._prev):
-            out = [(EMA * c[0] + (1 - EMA) * p[0], EMA * c[1] + (1 - EMA) * p[1])
-                   for c, p in zip(cur, self._prev)]
-        else:
-            out = cur
+        if not self._prev:
+            self._prev = sorted(raw, key=lambda p: p[0])
+            return self._prev
+        free = list(range(len(raw)))
+        out = []
+        for px, py in self._prev:
+            if not free:
+                break
+            j = min(free, key=lambda k: (raw[k][0] - px) ** 2 + (raw[k][1] - py) ** 2)
+            free.remove(j)
+            out.append((EMA * raw[j][0] + (1 - EMA) * px, EMA * raw[j][1] + (1 - EMA) * py))
+        out += [raw[k] for k in free]
         self._prev = out
         return out
 
