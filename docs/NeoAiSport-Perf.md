@@ -75,6 +75,10 @@ Chi phí nằm ở **detector chạy lại mỗi khung khi chưa bám được g
 
 ONNX Runtime 1.29, 4 luồng, trên chính máy. Lượng tử hoá **tĩnh (QDQ, per-channel)**.
 
+> Bảng dưới là bản rút gọn để ra quyết định. **Bảng đầy đủ 16 cấu hình** (fp32↔int8, 4 luồng
+> vs 2 luồng ghim core, kích thước, thời gian nạp, độ chính xác int8) đo cùng một phiên và
+> script chạy lại: [`BENCHMARK-NEO-ONE.md`](BENCHMARK-NEO-ONE.md).
+
 | Bộ nhận diện | Việc | ms | fps | Giấy phép |
 |---|---|---:|---:|---|
 | OpenCV khác-khung 320×240 | 1 điểm 2D | **0,6–4,1** | 240+ | BSD |

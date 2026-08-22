@@ -75,3 +75,6 @@ nhanh hơn **13–44×** mà chơi mượt hơn hẳn. Chọn bằng `NEOAISPORT
 > NanoDet / OpenCV, ngân sách từng khung hình, nghiệm thu với người chơi thật, và lý do
 > **không chọn YOLO26** (giấy phép AGPL-3.0 xung đột với repo MIT này, chứ không phải vì
 > tốc độ): [`docs/NeoAiSport-Perf.md`](docs/NeoAiSport-Perf.md).
+>
+> 📈 **Bảng số thuần** — 16 cấu hình NanoDet / YOLO26 int8 / TinyGlyphNet đo cùng một phiên
+> trên NEO One, kèm script chạy lại: [`docs/BENCHMARK-NEO-ONE.md`](docs/BENCHMARK-NEO-ONE.md).
