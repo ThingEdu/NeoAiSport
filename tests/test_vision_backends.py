@@ -205,3 +205,34 @@ def test_presence_detector_works_again_after_the_warm_up():
     for _ in range(vision.PRESENCE_WARMUP + 30):
         det(blank)
     assert len(det(_person())) == 1
+
+
+def test_presence_detector_tracks_a_player_who_was_there_from_the_start():
+    """Người chơi LUÔN đã ở trong khung trước khi lượt bắt đầu — đó là ca thật, chứ
+    không phải ca "nền trống rồi người bước vào".
+
+    Giới hạn nền tảng của MOG2: đối tượng có mặt lúc mô hình nền được khởi tạo thì
+    CHÍNH LÀ nền — đứng im tuyệt đối là vô hình, không learning_rate nào cứu được.
+    Nhưng Hứng Mưa bắt người chơi NGHIÊNG người, nên luôn có cử động lớn; việc cần
+    làm là học nền đủ CHẬM để họ không bị nuốt lại giữa hai lần nghiêng.
+
+    Đo trên NEO One với người thật (22s): lr=0,001 → bám 75%, mất dấu dài nhất
+    **4,63s**; lr=0,0001 → bám 100%, không mất lần nào.
+    """
+    det = vision.PresenceDetector(max_points=1)
+    hits = worst = gap = 0
+    frames = 45 * 15                              # một lượt chơi 45s ở ~15fps
+    for i in range(frames):
+        cx = 160 + int(70 * np.sin(i / 9.0))      # nghiêng qua lại như khi chơi thật
+        pts = det(_person(cx=cx))
+        if i < 20:
+            continue
+        if pts:
+            hits += 1
+            gap = 0
+        else:
+            gap += 1
+            worst = max(worst, gap)
+    coverage = hits / (frames - 20)
+    assert coverage > 0.85, f"chỉ bám được {100*coverage:.0f}%"
+    assert worst <= vision.HOLD_FRAMES, f"mất dấu {worst} khung, dài hơn mức giữ được"

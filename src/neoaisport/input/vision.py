@@ -138,13 +138,21 @@ class PresenceDetector:
     nghiêng người CHÍNH LÀ cơ chế của Hứng Mưa; MOG2 bám tốt tới 40° và giữ được người
     đứng yên. Xem `docs/NeoAiSport-Perf.md` §6b.
 
-    `learning_rate` nhỏ (0,001) giữ người đứng yên ~7,3s rồi mới nhoà — cố tình KHÔNG
-    khoá nền hẳn (learningRate=0), vì nếu học nền lúc người chơi đã đứng trong khung thì
-    họ sẽ bị nuốt vào nền và biến mất hẳn.
+    `learning_rate` phải RẤT nhỏ. Người chơi **luôn đã đứng trong khung** trước khi lượt
+    bắt đầu — đó mới là ca thật, chứ không phải ca "nền trống rồi người bước vào". Học nền
+    nhanh thì MOG2 nuốt luôn họ vào nền. Đo trên NEO One với người thật, 22 giây:
+
+    | learning_rate | bám được | số lần mất dấu | lần dài nhất |
+    |---|---|---|---|
+    | 0,001  | 75,0%  | 5 | **4,63 s** — hỏng game |
+    | 0,0001 | 100,0% | 0 | 0,00 s |
+
+    Vẫn cố tình KHÔNG khoá nền hẳn (learningRate=0): khoá hẳn thì một thay đổi nền thật
+    (đổi ánh sáng, dịch ghế) sẽ dính lại vĩnh viễn thành 'người' ma.
     """
 
     def __init__(self, max_points=2, work=(WORK_W, WORK_H), min_area=800,
-                 learning_rate=0.001, head_frac=0.15, warmup=PRESENCE_WARMUP):
+                 learning_rate=0.0001, head_frac=0.15, warmup=PRESENCE_WARMUP):
         import cv2
         self.cv2 = cv2
         self.sub = cv2.createBackgroundSubtractorMOG2(
