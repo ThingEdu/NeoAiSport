@@ -28,6 +28,7 @@ khuôn mặt, đầu, tư thế) qua **camera** — không cần tay cầm. Cùn
 
 → Phân tích & quy hoạch: [`docs/NeoAiSport-Plan.md`](docs/NeoAiSport-Plan.md)
 → Cài đặt trên thiết bị: [`docs/NEO-ONE-INSTALL.md`](docs/NEO-ONE-INSTALL.md) (**NEO One** ARM64/Armbian — gồm công thức mediapipe lean)
+→ Hiệu năng & lựa chọn backend: [`docs/NeoAiSport-Perf.md`](docs/NeoAiSport-Perf.md)
 
 ## Chạy
 
@@ -58,7 +59,22 @@ tests/
 ```
 
 ## Ngăn xếp
-Python 3.11+ · pygame-ce · **MediaPipe Tasks** (HandLandmarker; sẽ thêm Pose/Face/Gesture) · OpenCV · SQLite.
+Python 3.11+ · pygame-ce · **MediaPipe Tasks** (Hand/Pose) · **OpenCV** · SQLite.
 
-> ⚠️ Trên NEO ARM cấu hình thấp: RAM ~228MB (ổn với 2GB); cần verify wheel `mediapipe` aarch64 +
-> chế độ ARM (capture 640×480, vision luồng riêng). Xem `docs/NeoAiSport-Plan.md` §5.
+### Hai backend thị giác
+
+| Backend | Dùng gì | Chi phí trên NEO One | Khi nào |
+|---|---|---:|---|
+| `mediapipe` | HandLandmarker · PoseLandmarker | 312–650 ms/khung | Mac/PC — chính xác nhất |
+| `opencv` | MotionDetector · PresenceDetector | **7,1 / 24,0 ms** | **mặc định trên ARM** |
+
+Game chỉ cần *một điểm 2D mỗi người* (tay ở đâu, đầu ở đâu), nên trên máy yếu backend `opencv`
+nhanh hơn **13–44×** mà chơi mượt hơn hẳn. Chọn bằng `NEOAISPORT_VISION=auto|mediapipe|opencv`.
+
+> 📊 **Báo cáo mô hình AI trên NEO One** — số đo thật trên máy cho MediaPipe / YOLO26 /
+> NanoDet / OpenCV, ngân sách từng khung hình, nghiệm thu với người chơi thật, và lý do
+> **không chọn YOLO26** (giấy phép AGPL-3.0 xung đột với repo MIT này, chứ không phải vì
+> tốc độ): [`docs/NeoAiSport-Perf.md`](docs/NeoAiSport-Perf.md).
+>
+> 📈 **Bảng số thuần** — 16 cấu hình NanoDet / YOLO26 int8 / TinyGlyphNet đo cùng một phiên
+> trên NEO One, kèm script chạy lại: [`docs/BENCHMARK-NEO-ONE.md`](docs/BENCHMARK-NEO-ONE.md).

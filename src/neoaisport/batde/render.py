@@ -22,9 +22,10 @@ CRICKET_COLORS = [C.BLUE_ELECTRIC, C.GREEN_CRICKET, C.PINK_HOT]
 
 
 class CatchRenderer:
-    def __init__(self, screen, source_name="camera"):
+    def __init__(self, screen, source_name="camera", predarkened=False):
         self.screen = screen
         self.source_name = source_name
+        self.predarkened = predarkened      # nền camera đã làm tối bằng cv2 → bỏ lớp mờ RGBA
         self.t = 0.0
         self.f_hero = font(76)
         self.f_big = font(46)
@@ -83,7 +84,8 @@ class CatchRenderer:
 
         if bg is not None:
             self.screen.blit(bg, (0, 0))
-            self.screen.blit(self.dim, (0, 0))
+            if not self.predarkened:
+                self.screen.blit(self.dim, (0, 0))
         else:
             self.screen.blit(self._brand_bg, (0, 0))
 
@@ -136,7 +138,8 @@ class CatchRenderer:
         s = self.screen
         if bg is not None:                          # thấy webcam ngay ở menu
             s.blit(bg, (0, 0))
-            s.blit(self.menu_dim, (0, 0))
+            if not self.predarkened:
+                s.blit(self.menu_dim, (0, 0))
         else:
             s.blit(self._brand_bg, (0, 0))
         if self.logo_big:

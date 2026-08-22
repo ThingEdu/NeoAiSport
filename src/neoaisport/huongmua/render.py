@@ -20,9 +20,10 @@ def _sky(w, h):
 
 
 class RainRenderer:
-    def __init__(self, screen, source_name="camera"):
+    def __init__(self, screen, source_name="camera", predarkened=False):
         self.screen = screen
         self.source_name = source_name
+        self.predarkened = predarkened      # nền camera đã làm tối bằng cv2 → bỏ lớp mờ RGBA
         self.f_hero = font(72)
         self.f_big = font(46)
         self.f_md = font(26)
@@ -49,7 +50,8 @@ class RainRenderer:
             return
         if bg is not None:
             self.screen.blit(bg, (0, 0))
-            self.screen.blit(self.dim, (0, 0))
+            if not self.predarkened:
+                self.screen.blit(self.dim, (0, 0))
         else:
             self.screen.blit(self.sky, (0, 0))
         # đất

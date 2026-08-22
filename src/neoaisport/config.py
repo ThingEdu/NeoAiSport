@@ -1,4 +1,25 @@
 """Hằng số game + bảng màu Dế Foundation. THUẦN — không import pygame."""
+import os
+import platform
+
+# ---- Chế độ ARM (NEO One) — xem docs/NeoAiSport-Perf.md ----
+_ARM = ("aarch64", "armv7l", "armv8l")
+IS_ARM = platform.system() == "Linux" and platform.machine().lower() in _ARM
+
+FPS_ARM = 30              # vòng vẽ trên NEO One trần ~33fps, xin 60 là vô nghĩa
+BG_DARKEN = 0.62          # làm tối nền camera bằng cv2 thay lớp mờ RGBA toàn màn (7,2ms)
+BG_LIFT = 8
+
+
+def fps_target(is_arm=None, override=None):
+    """Nhịp vẽ mục tiêu; env NEOAISPORT_FPS ghi đè."""
+    env = override if override is not None else os.environ.get("NEOAISPORT_FPS", "")
+    if str(env).strip().isdigit():
+        return int(env)
+    if is_arm is None:
+        is_arm = IS_ARM
+    return FPS_ARM if is_arm else FPS
+
 
 # ---- Khung hình ----
 W, H = 900, 600
