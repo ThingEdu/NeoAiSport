@@ -7,8 +7,11 @@ from neoaisport.batde.render import CatchRenderer
 from neoaisport.ui.screen import window_flags
 
 
-def test_frame_rate_target_drops_to_30_on_arm():
-    assert C.fps_target(is_arm=True) == 30
+def test_frame_rate_target_is_lower_on_arm():
+    """35 chọn theo số đo trên NEO One, không phải đoán: từ 30 lên 35 thì vẽ +15% và
+    trễ mỗi khung giảm 4,5ms, đổi lại nhận diện chỉ mất 3,9% (21,7 → 20,8 Hz)."""
+    assert C.fps_target(is_arm=True) == 35
+    assert C.fps_target(is_arm=True) < C.fps_target(is_arm=False)
 
 
 def test_frame_rate_target_stays_at_60_off_arm():

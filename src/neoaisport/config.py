@@ -6,7 +6,12 @@ import platform
 _ARM = ("aarch64", "armv7l", "armv8l")
 IS_ARM = platform.system() == "Linux" and platform.machine().lower() in _ARM
 
-FPS_ARM = 30              # vòng vẽ trên NEO One trần ~33fps, xin 60 là vô nghĩa
+FPS_ARM = 35              # đo trên NEO One SAU khi cache hình con Dế: trần thật ~37,6fps.
+                          # Bảng đánh đổi (trần → vẽ / nhận diện / trễ mỗi khung):
+                          #   30 → 29,7fps / 21,7Hz / 33,3ms
+                          #   35 → 34,1fps / 20,8Hz / 28,8ms  ← chọn: vẽ +15%, trễ -4,5ms,
+                          #   40 → 36,5fps / 19,8Hz / 26,9ms     nhận diện chỉ mất 3,9%
+                          #   60 → 37,1fps / 19,3Hz / 26,1ms
 BG_DARKEN = 0.62          # làm tối nền camera bằng cv2 thay lớp mờ RGBA toàn màn (7,2ms)
 BG_LIFT = 8
 
