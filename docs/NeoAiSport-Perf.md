@@ -65,7 +65,12 @@ Chi phí nằm ở **detector chạy lại mỗi khung khi chưa bám được g
 đang vẫy tay mong được nhận. Ghi chú này bác bỏ một giả định trong `NeoAiSport-Plan.md` §5.
 
 **2. XNNPACK chiếm cả 4 core → luồng vẽ đói CPU.** Đo được: `cv2.resize` 900×600 chậm từ
-**4,7 ms lên 16,4 ms** khi chỉ còn 1 core. Đây chính là cái "giật".
+**4,7 ms lên 16,4 ms** khi chỉ còn 1 core.
+
+> ⚠️ **Đính chính (2026-08-30)**: từ số đo trên tôi đã kết luận "đây chính là cái giật" và
+> thêm việc ghim core. Đo lại END-TO-END trên vòng lặp game thật thì **ghim core gần như
+> không đem lại gì** — xem §6e. Số 4,7→16,4 ms là thật, nhưng nó đo một thao tác đơn lẻ khi
+> bị bóp còn 1 core, không phải hành vi của cả vòng lặp.
 
 **3. Vòng vẽ tự nó đã trần 33 fps** mà game xin `tick(60)` — một con số không có thật.
 
@@ -172,6 +177,9 @@ _(chi phí đo trên camera thật của NEO One; số 4,1 / 26,4 ms trước đ
 | 8 | Vết nhiệt cho `MotionDetector` | `input/vision.py` | giữ tay dừng lại ~1,2s |
 | 9 | `PRESENCE_WARMUP=8` | `input/vision.py` | hết bóng ma khung đầu (1/60 → 0/60) |
 | 10 | `learning_rate` 0,001 → **0,0001** | `input/vision.py` | bám 75% → **100%**, hết mất dấu 4,63s |
+| 11 | Ghép danh tính điểm theo khoảng cách | `input/vision.py` | nhảy p90 121,6 → **32,1px** |
+| 12 | **Cache hình con Dế** | `ui/sprites.py` | `draw` 22,4 → **10,8ms** |
+| 13 | Trần vẽ ARM 30 → **35 fps** | `config.py` | trễ mỗi khung 33,3 → **28,8ms** |
 
 Điểm 5 hoạt động vì nền camera vốn đã đi qua `cv2`: làm tối ngay trên mảng ảnh rẻ hơn nhiều
 so với alpha-blend 540.000 điểm ảnh bằng phần mềm trong SDL.
@@ -333,6 +341,74 @@ Con số tổng hợp ±70 px (92,8%) khớp số đo máy thật (94,6%) — ha
 
 > **Hệ quả thiết kế**: game nào cần bám người **không phụ thuộc cử động** thì MOG2 không phải
 > lời giải. Khi đó NanoDet `person` (100%, 153,7 ms) là đường duy nhất đã đo được.
+
+## 6e. Tối ưu vòng vẽ + kết luận thật về ghim core (2026-08-30)
+
+Sau khi khâu nhận diện đã rẻ (7–24 ms), nút cổ chai chuyển sang **vòng vẽ**. Bóc tách thời
+gian mỗi khung trên NEO One:
+
+| Chặng | Trung vị | p95 |
+|---|---:|---:|
+| `src.read()` | 0,26 ms | 1,40 |
+| `ctrl.update()` | 0,19 ms | 0,69 |
+| **`renderer.draw()`** | **22,44 ms** | 26,44 |
+| `display.flip()` | 7,01 ms | 12,78 |
+
+Soi vào trong `draw()`:
+
+| Thành phần | Gọi/khung | ms/khung |
+|---|---:|---:|
+| **`draw_cricket`** | **8,0** | **10,91** |
+| blit nền 900×600 | 1,0 | 7,65 |
+| `energy_glow` | 1,0 | 1,43 |
+| tất cả phần còn lại | — | < 1 mỗi thứ |
+
+`draw_cricket` **cấp phát một surface 150×150 mới mỗi lần gọi** rồi vẽ lại ~15 hình, kể cả
+2 đường cong Catmull-Rom — 8 lần mỗi khung. Mà Bắt Dế gọi với `squash`/`wing`/`rot` **cố
+định**, chỉ khác màu: tức vẽ đi vẽ lại đúng **3 hình**, 8 lần một khung, mọi khung.
+
+**Cache theo (màu, squash, wing, góc, band)**, làm tròn góc 2° và wing 0,05 để cache không
+phình khi hub xoay con Dế bằng `sin()`:
+
+| | Trước | Sau |
+|---|---:|---:|
+| `draw()` | 22,44 ms | **10,8 ms** |
+| Vẽ | 28,2 fps | **29,8 fps** |
+| p95 mỗi khung | 41,4 ms | 38,0 ms |
+
+Trần thật của vòng vẽ nay là **~37,6 fps**, nên trần 30 (đặt hồi vòng vẽ còn nặng) đã thành
+nút thắt. Bảng đánh đổi:
+
+| Trần | Vẽ | Nhận diện | Trễ mỗi khung |
+|---:|---:|---:|---:|
+| 30 | 29,7 fps | 21,7 Hz | 33,3 ms |
+| **35** | **34,1 fps** | **20,8 Hz** | **28,8 ms** |
+| 40 | 36,5 fps | 19,8 Hz | 26,9 ms |
+| 60 | 37,1 fps | 19,3 Hz | 26,1 ms |
+
+Chọn **35**: vẽ +15%, trễ giảm 4,5 ms, nhận diện chỉ mất 3,9%. Lên 40 thì lãi ít mà mất nhiều
+hơn — ở trần 30 mỗi khung còn ~7 ms nhàn rỗi trả lại cho luồng thị giác, nâng trần là tiêu
+dần chỗ nhàn rỗi đó.
+
+### Ghim core: đo end-to-end thì gần như không đem lại gì
+
+Chạy vòng lặp game thật, lặp 3 lần mỗi cấu hình, 10 s mỗi lần:
+
+| Cấu hình | Vẽ | p95 |
+|---|---:|---:|
+| Vẽ tự do · thị giác `{2,3}` *(đang dùng)* | 28,22 fps | 41,4 ms |
+| Chia hẳn: vẽ `{0,1}` · thị giác `{2,3}` | 27,97 fps | 42,1 ms |
+| **Không ghim gì** | **28,41 fps** | 41,5 ms |
+| Vẽ `{0}` · thị giác `{1,2,3}` | **22,7 fps** | 52,2 ms |
+
+Và kể cả khi ép tải thị giác **nặng ~300 ms/lần** (như MediaPipe): có ghim 22,9–23,7 fps so
+với không ghim 22,7–23,2 fps — các khoảng chồng nhau.
+
+**Kết luận**: ghim core tốt nhất là vô hại, tệ nhất là hơi có hại. Lý do biện minh cho nó
+(MediaPipe 312 ms ăn cả 4 core) đã biến mất khi thay bằng bộ nhận diện 7 ms. Vẫn **giữ lại
+cơ chế** vì dưới tải nặng nó hơi dương và là van an toàn nếu ai đó ép dùng backend mediapipe
+— nhưng **đừng trông đợi nó cứu hiệu năng**. Cấu hình sai (dồn vẽ vào 1 core) mới là thứ hại
+thật: mất 20% fps.
 
 ## 7. Cách điều khiển
 
