@@ -75,7 +75,34 @@ def _smooth(surf, color, pts, width):
         pygame.draw.lines(surf, color, False, out, width)
 
 
-def draw_cricket(target, cx, cy, color=C.BLUE_ELECTRIC, squash=1.0, wing=0.0, rot=0.0, band=None):
+# Cache hình con Dế. Trước đây mỗi lần gọi là cấp phát một surface 150×150 rồi vẽ lại
+# ~15 hình (kể cả 2 đường cong Catmull-Rom). Bắt Dế gọi 8 lần MỖI KHUNG với squash/wing/rot
+# CỐ ĐỊNH, chỉ khác màu — tức vẽ đi vẽ lại đúng 3 hình. Đo trên NEO One: 10,91ms/khung,
+# chiếm gần một nửa toàn bộ thời gian vẽ.
+_CRICKET_CACHE: dict = {}
+_ROT_STEP = 2.0      # làm tròn góc 2° — hub xoay bằng sin() nên cần chặn cache phình
+_WING_STEP = 0.05
+
+
+def cricket_surface(color=C.BLUE_ELECTRIC, squash=1.0, wing=0.0, rot=0.0, band=None):
+    """Surface con Dế (đã xoay sẵn), dùng lại cho mọi lần vẽ cùng tham số.
+
+    Surface trả về là của cache — CHỈ ĐƯỢC blit, không được vẽ đè lên.
+    """
+    key = (tuple(color), round(squash, 2), round(wing / _WING_STEP) * _WING_STEP,
+           round(rot / _ROT_STEP) * _ROT_STEP, None if band is None else tuple(band))
+    hit = _CRICKET_CACHE.get(key)
+    if hit is not None:
+        return hit
+    _, squash_q, wing_q, rot_q, _ = key
+    surf = _render_cricket(color, squash_q, wing_q, rot_q, band)
+    if len(_CRICKET_CACHE) > 256:          # chặn phình; hiếm khi chạm tới
+        _CRICKET_CACHE.clear()
+    _CRICKET_CACHE[key] = surf
+    return surf
+
+
+def _render_cricket(color, squash, wing, rot, band):
     """Con Dế phẳng một-màu, quay phải — thân lá, mắt trắng, 2 râu, chân nhảy."""
     surf = pygame.Surface((150, 150), pygame.SRCALPHA)
     cxl, cyl = 70, 80
@@ -103,4 +130,9 @@ def draw_cricket(target, cx, cy, color=C.BLUE_ELECTRIC, squash=1.0, wing=0.0, ro
     pygame.draw.circle(surf, color, P(50, -42), 3)
     if rot:
         surf = pygame.transform.rotate(surf, -rot)
+    return surf
+
+
+def draw_cricket(target, cx, cy, color=C.BLUE_ELECTRIC, squash=1.0, wing=0.0, rot=0.0, band=None):
+    surf = cricket_surface(color, squash, wing, rot, band)
     target.blit(surf, surf.get_rect(center=(cx, cy)))
